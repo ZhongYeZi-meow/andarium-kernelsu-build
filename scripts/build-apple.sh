@@ -36,6 +36,8 @@ runtime)
     python3 "$script_root/check_apple_carrier.py" \
         --binary "$framework/KRuntime_Android_6_18_4K.framework/KRuntime_Android_6_18_4K" \
         --bundle "$bundle" --platform "$platform_id" --output "$OUTPUT_ROOT/runtime-audit.json"
+    tar -czf "$OUTPUT_ROOT/KernelSU-runtime-$sdk.tar.gz" \
+        -C .build/kernarium-xcframeworks KRuntime_Android_6_18_4K.xcframework
     ;;
 app)
     bundle=$(cat "$WORK_ROOT/kernel-bundle-path.txt")
