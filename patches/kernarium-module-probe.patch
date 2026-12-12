@@ -1,0 +1,302 @@
+diff --git a/kernel/common/README.md b/kernel/common/README.md
+index 1496e3d..ec6734f 100644
+--- a/kernel/common/README.md
++++ b/kernel/common/README.md
+@@ -19,7 +19,8 @@ contracts every product shares:
+   line's ordered series;
+ - `tooling/config-fragments.sh`: the configuration composition both kernel
+   builds source; after `olddefconfig` it requires every requested symbol to hold
+-  the value its last fragment asked for;
++  the value its last fragment asked for, including module-valued tristates.
++  Module support in the composer does not change either product's release policy;
+ - `tooling/verify-console-input.py` and `tooling/console_input_probe.cpp`: the
+   console PTY assertion, run by the standalone kernel build with explicit
+   source and build paths (Apple product configuration consumes only bundles);
+diff --git a/kernel/common/tooling/config-fragments.sh b/kernel/common/tooling/config-fragments.sh
+index 35fbdf7..71baca6 100644
+--- a/kernel/common/tooling/config-fragments.sh
++++ b/kernel/common/tooling/config-fragments.sh
+@@ -36,8 +36,8 @@ uml_kernel_config_compose()
+ }
+ 
+ # Apply $uml_config_fragment to $uml_config_file. A line enables a symbol,
+-# sets a decimal or string value, or disables a symbol; nothing else is
+-# accepted. --keep-case keeps scripts/config from upper-casing symbols such as
++# selects a module, sets a decimal or string value, or disables a symbol;
++# nothing else is accepted. --keep-case keeps scripts/config from upper-casing symbols such as
+ # FONT_8x16.
+ uml_kernel_config_apply()
+ {
+@@ -49,6 +49,9 @@ uml_kernel_config_apply()
+ 		CONFIG_*=y)
+ 			set -- -e "$uml_config_symbol"
+ 			;;
++		CONFIG_*=m)
++			set -- -m "$uml_config_symbol"
++			;;
+ 		CONFIG_*=\"*\")
+ 			uml_config_value=${uml_config_value#\"}
+ 			uml_config_value=${uml_config_value%\"}
+diff --git a/kernel/mainline-6.18/README.md b/kernel/mainline-6.18/README.md
+index 389f745..3f2568c 100644
+--- a/kernel/mainline-6.18/README.md
++++ b/kernel/mainline-6.18/README.md
+@@ -105,6 +105,13 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
+ and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
+ accepted artifact.
+ 
++`build/build-kernel.sh --product android --module-probe` builds an experimental
++arm64 Android kernel and the external [module execution probe](modules/probe/README.md).
++Only this opt-in build permits `CONFIG_MODULES`; every other Android policy
++check remains in effect, and the release publisher still rejects its output.
++The probe is Android-only because it qualifies the Android root-module path.
++Module execution and KernelSU integration are not established by compilation.
++
+ ### Kernel self-protection
+ 
+ Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
+diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
+index 3092a40..519b28e 100755
+--- a/kernel/mainline-6.18/build/build-kernel.sh
++++ b/kernel/mainline-6.18/build/build-kernel.sh
+@@ -25,7 +25,7 @@ usage()
+ 	cat <<'EOF'
+ Usage: kernel/mainline-6.18/build/build-kernel.sh \
+        --build PATH [--slice arm64|x86_64] [--jobs N]
+-       [--product linux|android] [--lockdep]
++       [--product linux|android] [--lockdep] [--module-probe]
+ 
+ The compiler, linker, make program, cross prefix, and tool overrides are
+ configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
+@@ -51,6 +51,11 @@ The source is always read from the required, Git-ignored
+ kernel/mainline-6.18/source-location.conf. --lockdep also applies
+ config/lockdep.fragment last, for a lock-checking probe kernel, which is never
+ an accepted artifact.
++--module-probe builds an experimental Android arm64 kernel with module
++loading and unloading enabled, followed by an external self-test module.
++It preserves every other Android policy check. Its output is not a release
++artifact, does not enable KernelSU, and must not be published or installed
++as an accepted runtime. A successful build is not a module execution test.
+ EOF
+ }
+ 
+@@ -58,6 +63,7 @@ BUILD_DIR=''
+ SLICE=arm64
+ PRODUCT=linux
+ LOCKDEP=0
++MODULE_PROBE=0
+ while [ "$#" -gt 0 ]; do
+ 	case "$1" in
+ 	--slice)
+@@ -84,6 +90,10 @@ while [ "$#" -gt 0 ]; do
+ 		LOCKDEP=1
+ 		shift
+ 		;;
++	--module-probe)
++		MODULE_PROBE=1
++		shift
++		;;
+ 	-h|--help)
+ 		usage
+ 		exit 0
+@@ -107,6 +117,10 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+ 	usage >&2
+ 	exit 2
+ }
++if [ "$MODULE_PROBE" -eq 1 ]; then
++	[ "$PRODUCT" = android ] && [ "$SLICE" = arm64 ] && [ "$LOCKDEP" -eq 0 ] ||
++		fail "--module-probe requires --product android --slice arm64 without --lockdep"
++fi
+ [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
+ SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
+ 	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
+@@ -272,18 +286,29 @@ fi
+ if [ "$LOCKDEP" -eq 1 ]; then
+ 	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
+ fi
++if [ "$MODULE_PROBE" -eq 1 ]; then
++	set -- "$@" "$CONFIG_DIR/module-probe.fragment"
++fi
+ uml_kernel_config_compose "$SOURCE_DIR" "$BUILD_DIR/.config" "$@" ||
+ 	fail "cannot compose the kernel configuration"
+ run_make olddefconfig
+ uml_kernel_config_verify "$BUILD_DIR/.config" "$@" ||
+ 	fail "kernel configuration does not match its fragments"
+ if [ "$PRODUCT" = android ]; then
++	forbidden_options="$CONFIG_DIR/android-forbidden-options.txt"
++	if [ "$MODULE_PROBE" -eq 1 ]; then
++		# Only this explicit experimental build may override MODULES. The
++		# release verifier and publisher still use the original policy.
++		forbidden_options="$BUILD_DIR/module-probe-forbidden-options.txt"
++		awk '$0 != "CONFIG_MODULES" { print }' \
++			"$CONFIG_DIR/android-forbidden-options.txt" >"$forbidden_options"
++	fi
+ 	# Fail before the long build when a symbol the product needs was dropped
+ 	# or one it must not have came back.
+ 	python3 -B "$COMMON_ROOT/artifacts/verify-config-policy.py" \
+ 		--config "$BUILD_DIR/.config" \
+ 		--required "$CONFIG_DIR/android-required-builtins.txt" \
+-		--forbidden "$CONFIG_DIR/android-forbidden-options.txt" ||
++		--forbidden "$forbidden_options" ||
+ 		fail "the Android kernel configuration violates its product policy"
+ fi
+ run_make -j"$UML_KERNEL_JOBS"
+@@ -296,4 +321,13 @@ if [ "$(uname -s)" = Darwin ]; then
+ 	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
+ 		--source "$SOURCE_DIR" --build "$BUILD_DIR"
+ fi
++if [ "$MODULE_PROBE" -eq 1 ]; then
++	probe_build="$BUILD_DIR/module-probe"
++	mkdir -p -- "$probe_build"
++	run_make -j"$UML_KERNEL_JOBS" \
++		"M=$LINE_ROOT/modules/probe" "MO=$probe_build" modules
++	[ -s "$probe_build/kernarium_module_probe.ko" ] ||
++		fail "module build completed without producing the probe .ko"
++	printf '%s\n' "experimental module build only; execution and KernelSU are NOT verified"
++fi
+ printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
+diff --git a/kernel/mainline-6.18/config/module-probe.fragment b/kernel/mainline-6.18/config/module-probe.fragment
+new file mode 100644
+index 0000000..914ee73
+--- /dev/null
++++ b/kernel/mainline-6.18/config/module-probe.fragment
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Experimental module-loader qualification; never an accepted release profile.
++CONFIG_MODULES=y
++CONFIG_MODULE_UNLOAD=y
++# CONFIG_MODULE_FORCE_LOAD is not set
++# CONFIG_MODULE_FORCE_UNLOAD is not set
+diff --git a/kernel/mainline-6.18/modules/probe/Kbuild b/kernel/mainline-6.18/modules/probe/Kbuild
+new file mode 100644
+index 0000000..1f3a902
+--- /dev/null
++++ b/kernel/mainline-6.18/modules/probe/Kbuild
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++obj-m += kernarium_module_probe.o
+diff --git a/kernel/mainline-6.18/modules/probe/README.md b/kernel/mainline-6.18/modules/probe/README.md
+new file mode 100644
+index 0000000..b79d4bb
+--- /dev/null
++++ b/kernel/mainline-6.18/modules/probe/README.md
+@@ -0,0 +1,12 @@
++# Module execution probe
++
++This external module qualifies the Android experimental module loader. Its
++initialization calls through a relocated function pointer and leaves the
++read-only `result` parameter at 42 only after the call succeeds. Unloading it
++exercises the module exit path. It grants no permissions and changes no hooks
++or SELinux policy.
++
++The standalone kernel builder owns the opt-in `--module-probe` configuration
++and out-of-tree module build. Neither compiling the module nor enabling
++`CONFIG_MODULES` establishes that executable module memory works on iOS.
++KernelSU and its hooks need separate qualification after this probe runs.
+diff --git a/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
+new file mode 100644
+index 0000000..66d813e
+--- /dev/null
++++ b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/* Exercise module code, data and a function-pointer relocation, without hooks. */
++#include <linux/compiler.h>
++#include <linux/errno.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/printk.h>
++
++static int input = 19;
++static int result;
++module_param(result, int, 0444);
++MODULE_PARM_DESC(result, "42 after the module execution self-test succeeds");
++
++static noinline int probe_compute(int value)
++{
++	return value + 23;
++}
++
++static int (*volatile probe_function)(int) = probe_compute;
++
++static int __init probe_init(void)
++{
++	result = probe_function(READ_ONCE(input));
++	if (result != 42)
++		return -EINVAL;
++	pr_info("kernarium-module-probe: execution self-test passed\n");
++	return 0;
++}
++
++static void __exit probe_exit(void)
++{
++	pr_info("kernarium-module-probe: unloaded\n");
++}
++
++module_init(probe_init);
++module_exit(probe_exit);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Darwin UML module execution probe; not KernelSU");
+diff --git a/tests/tooling/kernel/test_config_fragments.sh b/tests/tooling/kernel/test_config_fragments.sh
+index 5210b6f..8f27c35 100755
+--- a/tests/tooling/kernel/test_config_fragments.sh
++++ b/tests/tooling/kernel/test_config_fragments.sh
+@@ -47,6 +47,7 @@ cat >"$TEST_ROOT/overlay.fragment" <<'EOF'
+ # A comment naming CONFIG_IGNORED=y is not a request.
+ 
+ CONFIG_ENABLED=y
++CONFIG_MODULED=m
+ CONFIG_FONT_8x16=y
+ CONFIG_NR=64
+ CONFIG_LSM="landlock,smack"
+@@ -61,6 +62,7 @@ cmp -s "$TEST_ROOT/base.fragment" "$CONFIG" ||
+ 	fail "the base fragment was not copied verbatim"
+ cat >"$TEST_ROOT/expected.log" <<EOF
+ [--file][$CONFIG][--keep-case][-e][ENABLED]
++[--file][$CONFIG][--keep-case][-m][MODULED]
+ [--file][$CONFIG][--keep-case][-e][FONT_8x16]
+ [--file][$CONFIG][--keep-case][--set-val][NR][64]
+ [--file][$CONFIG][--keep-case][--set-str][LSM][landlock,smack]
+@@ -76,7 +78,7 @@ cmp -s "$TEST_ROOT/expected.log" "$CONFIG_LOG" || {
+ # Callers test the status, which suspends errexit inside the functions, so a
+ # rejection must still stop composition before the rejected line is applied.
+ for line in \
+-	'CONFIG_MODULE=m' \
++	'CONFIG_MODULE=mm' \
+ 	'CONFIG_OFF=n' \
+ 	'CONFIG_HEX=0x10' \
+ 	'CONFIG_NEGATIVE=-1' \
+@@ -125,16 +127,19 @@ CONFIG_SHARED=y
+ CONFIG_NR=64
+ CONFIG_LSM="landlock,smack"
+ CONFIG_SELECTED=y
++CONFIG_MODULED=m
+ # CONFIG_DISABLED is not set
+ EOF
+ cat >"$TEST_ROOT/requested-base.fragment" <<'EOF'
+ CONFIG_SHARED=y
+ CONFIG_NR=32
++CONFIG_MODULED=y
+ # CONFIG_ABSENT is not set
+ EOF
+ cat >"$TEST_ROOT/requested-overlay.fragment" <<'EOF'
+ CONFIG_NR=64
+ CONFIG_LSM="landlock,smack"
++CONFIG_MODULED=m
+ # CONFIG_DISABLED is not set
+ EOF
+ uml_kernel_config_verify "$TEST_ROOT/resolved.config" \
+@@ -158,6 +163,12 @@ check_mismatch()
+ }
+ check_mismatch 'CONFIG_DROPPED=y' \
+ 	"CONFIG_DROPPED: $TEST_ROOT/mismatch.fragment requested y, resolved absent"
++check_mismatch 'CONFIG_DROPPED_MODULE=m' \
++	"CONFIG_DROPPED_MODULE: $TEST_ROOT/mismatch.fragment requested m, resolved absent"
++check_mismatch 'CONFIG_MODULED=y' \
++	"CONFIG_MODULED: $TEST_ROOT/mismatch.fragment requested y, resolved m"
++check_mismatch 'CONFIG_SELECTED=m' \
++	"CONFIG_SELECTED: $TEST_ROOT/mismatch.fragment requested m, resolved y"
+ check_mismatch '# CONFIG_SELECTED is not set' \
+ 	"CONFIG_SELECTED: $TEST_ROOT/mismatch.fragment requested n, resolved y"
+ check_mismatch 'CONFIG_NR=32' \

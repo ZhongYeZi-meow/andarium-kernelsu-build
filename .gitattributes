@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+# Unified-diff context prefixes are data; validate whitespace after applying.
+*.patch text eol=lf -whitespace
+*.yml text eol=lf

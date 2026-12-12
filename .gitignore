@@ -1,0 +1,10 @@
+.work/
+out/
+__pycache__/
+*.pyc
+*.log
+*.ipa
+*.img
+*.p12
+*.mobileprovision
+.DS_Store

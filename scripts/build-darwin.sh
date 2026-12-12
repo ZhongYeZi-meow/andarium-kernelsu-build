@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -euo pipefail
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+: "${WORK_ROOT:?set WORK_ROOT to the prepared sources directory}"
+: "${KERNEL_VOLUME:?set KERNEL_VOLUME to a case-sensitive APFS mount}"
+: "${OUTPUT_ROOT:?set OUTPUT_ROOT to the diagnostic output directory}"
+PROFILE=${1:-module-probe}
+case "$PROFILE" in baseline|module-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
+[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || {
+    echo 'The producer needs macOS arm64, not an ordinary Linux UML host.' >&2
+    exit 2
+}
+mkdir -p "$OUTPUT_ROOT"
+stage() { printf '%s\n' "$1" | tee "$OUTPUT_ROOT/stage.txt"; }
+cd "$WORK_ROOT/kernarium"
+
+stage host-tools-sources
+# This is the engine's network-enabled dependency entry point. No ad-hoc
+# downloads or source substitutions are performed by the build steps.
+bash dependencies/prepare.sh --product kernel-host-tools
+bash dependencies/prepare.sh --archive-manifest dependencies/kernel-host-tools/archives.tsv
+stage host-tools-build
+UML_KERNEL_HOST_TOOLS_JOBS=3 bash dependencies/build-kernel-host-tools.sh
+
+stage kernel-source-replay
+printf "UML_KERNEL_SOURCE_DIR='%s/linux'\n" "$KERNEL_VOLUME" \
+    > kernel/mainline-6.18/source-location.conf
+bash kernel/mainline-6.18/scripts/prepare-source.sh
+bash kernel/mainline-6.18/scripts/prepare-source.sh --verify --no-fetch
+
+stage android-kernel-build
+arguments=(--product android --slice arm64 --build "$KERNEL_VOLUME/build-android" --jobs 3)
+if [ "$PROFILE" = module-probe ]; then arguments+=(--module-probe); fi
+bash kernel/mainline-6.18/build/build-kernel.sh "${arguments[@]}"
+
+stage compile-complete
+printf '%s\n' 'KernelSU port, module execution, runtime framework and IPA are NOT verified.'

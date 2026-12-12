@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Darwin UML / official KernelSU development
+run-name: ${{ inputs.profile }} / ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Experimental build profile (not a usable KernelSU release)
+        type: choice
+        options:
+          - module-probe
+          - baseline
+        default: module-probe
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darwin-kernelsu-development
+  cancel-in-progress: false
+
+jobs:
+  tooling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test CI contracts
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          bash -n scripts/build-darwin.sh
+      - name: Fetch pinned sources and verify build patch
+        run: python3 scripts/prepare_sources.py --work "$RUNNER_TEMP/sources"
+      - name: Test config composition
+        run: bash "$RUNNER_TEMP/sources/kernarium/tests/tooling/kernel/test_config_fragments.sh"
+
+  darwin:
+    needs: tooling
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Define isolated build directories
+        shell: bash
+        run: |
+          echo "WORK_ROOT=$RUNNER_TEMP/sources" >> "$GITHUB_ENV"
+          echo "KERNEL_VOLUME=$RUNNER_TEMP/kernel-volume" >> "$GITHUB_ENV"
+          echo "OUTPUT_ROOT=$RUNNER_TEMP/build-output" >> "$GITHUB_ENV"
+      - name: Prepare pinned sources
+        run: python3 scripts/prepare_sources.py --work "$WORK_ROOT"
+      - name: Configure Apple build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          # The ephemeral runner's configured Git identity is used by replay;
+          # original patch authors remain unchanged.
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          brew install meson ninja make llvm lld autoconf automake libtool pkgconf gawk gnu-sed xz zstd bison flex
+          for formula in llvm lld bison flex; do
+            echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
+          done
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "UML_KERNEL_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "UML_KERNEL_HOST_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "UML_KERNEL_LD=$(brew --prefix lld)/bin/ld.lld" >> "$GITHUB_ENV"
+          echo "UML_KERNEL_MAKE=$(brew --prefix make)/libexec/gnubin/make" >> "$GITHUB_ENV"
+      - name: Create case-sensitive kernel volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$KERNEL_VOLUME" "$OUTPUT_ROOT"
+          hdiutil create -size 40g -fs 'Case-sensitive APFS' -volname kernel-build \
+            -type SPARSE "$RUNNER_TEMP/kernel-build.sparseimage"
+          hdiutil attach "$RUNNER_TEMP/kernel-build.sparseimage" -mountpoint "$KERNEL_VOLUME"
+      - name: Build actual Darwin Android kernel and selected probe
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-darwin.sh "$PROFILE" 2>&1 | tee "$OUTPUT_ROOT/build.log"
+      - name: Collect result without claiming runtime success
+        if: always()
+        shell: bash
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          python3 scripts/report.py --work "$WORK_ROOT" --volume "$KERNEL_VOLUME" \
+            --output "$OUTPUT_ROOT" --profile "$PROFILE" --outcome "${BUILD_OUTCOME:-skipped}"
+      - name: Upload diagnostic or experimental build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 6
+      - name: Detach temporary volume
+        if: always()
+        shell: bash
+        run: |
+          if mount | grep -F " on $KERNEL_VOLUME (" >/dev/null; then
+            hdiutil detach "$KERNEL_VOLUME"
+          fi

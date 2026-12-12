@@ -1,0 +1,44 @@
+# Andarium / official KernelSU experimental builds
+
+用于 Andarium 的 Darwin arm64 UML 内核适配与 CI 验证。KernelSU 来源仅为
+[tiann/KernelSU](https://github.com/tiann/KernelSU)，不使用 KernelSU-Next 或 SukiSU。
+固定源码版本由 `sources.lock.json` 管理。
+
+## 构建边界
+
+手动运行 **Darwin UML / official KernelSU development** workflow：
+
+- `baseline`：构建未开启模块的 Android 内核，验证 Apple 工具链和原始源码回放。
+- `module-probe`：构建开启模块的实验内核和独立 `.ko` 自测模块，暴露架构、链接和模块 ABI 问题。
+
+当前这两个 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
+官方 KernelSU 的 UML 系统调用、寄存器和 hook，并验证 iOS 上的可执行模块内存。
+一次编译成功不代表模块已加载、Manager 已识别，或 root 已获授权。
+
+CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖准备、源码回放
+和内核构建入口；不使用 Ubuntu x86_64 UML 内核代替 Darwin 内核。实验入口只对
+`CONFIG_MODULES` 放开构建限制，其他 Android 配置检查仍生效，正式发布校验不改。
+
+`build-report.json` 分别记录编译结果和未运行的验证项目。失败的构建保留诊断工件，
+不会通过 `continue-on-error` 或空文件伪装成成功。工件不会发布为正式 release。
+
+## App 集成
+
+原 Andarium App 主程序可在 runtime ABI 兼容时复用。最终需要重建承载内核的
+`KRuntime_Android_6_18_4K.framework`，替换到匹配版本的原 IPA，再重签、打包。
+本仓库当前不会生成声称可用的 IPA，也不会安装、重启设备、改 SELinux 为 permissive、
+预授权全部应用，或删除 guest 数据。
+
+## 本地检查
+
+```sh
+python3 -m unittest discover -s tests -v
+bash -n scripts/build-darwin.sh
+```
+
+`scripts/prepare_sources.py` 拉取固定 Git 提交并校验应用本仓库的构建补丁。
+Linux 完整源码仅由 Kernarium 的准备入口在大小写敏感文件系统上回放。
+`patches/kernarium-module-probe.patch` 是第一方构建工具和自测模块的 diff，
+不是手改的 Linux generated patch series。
+
+本仓库代码按 GPL-2.0-or-later 授权；第三方源码保留各自原有许可证。

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "kernarium": {
+    "repository": "https://github.com/imxieyi/Kernarium.git",
+    "commit": "bed988d66df0b767f0b508db6bada10fbda86707"
+  },
+  "kernelsu": {
+    "repository": "https://github.com/tiann/KernelSU.git",
+    "commit": "419f6772d3a9f6c592f7135ebb19e477b6ff904b"
+  }
+}
