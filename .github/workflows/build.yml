@@ -10,6 +10,8 @@ on:
         type: choice
         options:
           - module-probe
+          - kprobe-probe
+          - kernelsu-compile-probe
           - baseline
         default: module-probe
         required: true
@@ -25,6 +27,8 @@ jobs:
   tooling:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      PROFILE: ${{ inputs.profile }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,10 +48,24 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DRELOCATION_SANITIZERS=ON
           cmake --build "$RUNNER_TEMP/relocation-tests" --parallel 3
           ctest --test-dir "$RUNNER_TEMP/relocation-tests" --output-on-failure --verbose
+      - name: Test the actual kprobe state machine and decoder with sanitizers
+        timeout-minutes: 5
+        run: |
+          cmake -S tests/kprobes -B "$RUNNER_TEMP/kprobe-tests" -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DKPROBE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/kprobe-tests" --parallel 3
+          ctest --test-dir "$RUNNER_TEMP/kprobe-tests" --output-on-failure --verbose
       - name: Fetch pinned sources and verify build patch
-        run: python3 scripts/prepare_sources.py --work "$RUNNER_TEMP/sources"
+        shell: bash
+        run: |
+          set -euo pipefail
+          arguments=(--work "$RUNNER_TEMP/sources")
+          if [ "$PROFILE" = kernelsu-compile-probe ]; then arguments+=(--kernelsu-build); fi
+          python3 scripts/prepare_sources.py "${arguments[@]}"
       - name: Test config composition
-        run: bash "$RUNNER_TEMP/sources/kernarium/tests/tooling/kernel/test_config_fragments.sh"
+        run: |
+          bash -n "$RUNNER_TEMP/sources/kernarium/kernel/mainline-6.18/build/build-kernel.sh"
+          bash "$RUNNER_TEMP/sources/kernarium/tests/tooling/kernel/test_config_fragments.sh"
 
   darwin:
     needs: tooling
@@ -71,7 +89,12 @@ jobs:
           echo "KERNEL_VOLUME=$RUNNER_TEMP/kernel-volume" >> "$GITHUB_ENV"
           echo "OUTPUT_ROOT=$RUNNER_TEMP/build-output" >> "$GITHUB_ENV"
       - name: Prepare pinned sources
-        run: python3 scripts/prepare_sources.py --work "$WORK_ROOT"
+        shell: bash
+        run: |
+          set -euo pipefail
+          arguments=(--work "$WORK_ROOT")
+          if [ "$PROFILE" = kernelsu-compile-probe ]; then arguments+=(--kernelsu-build); fi
+          python3 scripts/prepare_sources.py "${arguments[@]}"
       - name: Configure Apple build tools
         shell: bash
         run: |
@@ -112,7 +135,7 @@ jobs:
           bash scripts/build-darwin.sh "$PROFILE" source 2>&1 | tee -a "$OUTPUT_ROOT/build.log"
       - name: Test the replayed relocation source on Darwin arm64
         id: relocation_tests
-        if: inputs.profile == 'module-probe'
+        if: inputs.profile != 'baseline'
         timeout-minutes: 5
         shell: bash
         run: |
@@ -124,6 +147,20 @@ jobs:
           cmake --build "$RUNNER_TEMP/relocation-tests" --parallel 3
           ctest --test-dir "$RUNNER_TEMP/relocation-tests" --output-on-failure --verbose \
             2>&1 | tee "$OUTPUT_ROOT/relocation-tests.log"
+      - name: Test replayed kprobes and execute native Darwin BRK and XOL
+        id: kprobe_tests
+        if: inputs.profile == 'kprobe-probe' || inputs.profile == 'kernelsu-compile-probe'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tests/kprobes -B "$RUNNER_TEMP/kprobe-tests" -G Ninja \
+            -DKPROBE_SOURCE_ROOT="$KERNEL_VOLUME/linux" \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" -DKPROBE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/kprobe-tests" --parallel 3
+          ctest --test-dir "$RUNNER_TEMP/kprobe-tests" --output-on-failure --verbose \
+            --output-junit "$OUTPUT_ROOT/kprobe-tests.xml" 2>&1 | tee "$OUTPUT_ROOT/kprobe-tests.log"
       - name: Compile actual Darwin Android kernel and selected probe
         id: build
         timeout-minutes: 80
@@ -131,16 +168,28 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-darwin.sh "$PROFILE" kernel 2>&1 | tee -a "$OUTPUT_ROOT/build.log"
+      - name: Compile unmodified official KernelSU and retain actual port diagnostics
+        id: kernelsu
+        if: inputs.profile == 'kernelsu-compile-probe'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-darwin.sh "$PROFILE" kernelsu 2>&1 | tee "$OUTPUT_ROOT/kernelsu-build.log"
       - name: Collect result without claiming runtime success
         if: always()
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           RELOCATION_TEST_OUTCOME: ${{ steps.relocation_tests.outcome }}
+          KERNELSU_OUTCOME: ${{ steps.kernelsu.outcome }}
+          KPROBE_TEST_OUTCOME: ${{ steps.kprobe_tests.outcome }}
         run: |
           python3 scripts/report.py --work "$WORK_ROOT" --volume "$KERNEL_VOLUME" \
             --output "$OUTPUT_ROOT" --profile "$PROFILE" --outcome "${BUILD_OUTCOME:-skipped}" \
-            --relocation-tests "${RELOCATION_TEST_OUTCOME:-skipped}"
+            --relocation-tests "${RELOCATION_TEST_OUTCOME:-skipped}" \
+            --kernelsu-outcome "${KERNELSU_OUTCOME:-skipped}" \
+            --kprobe-tests "${KPROBE_TEST_OUTCOME:-skipped}"
       - name: Upload diagnostic or experimental build artifacts
         if: always()
         uses: actions/upload-artifact@v4

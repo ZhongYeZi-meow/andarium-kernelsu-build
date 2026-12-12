@@ -6,9 +6,15 @@ set -euo pipefail
 : "${KERNEL_VOLUME:?set KERNEL_VOLUME to a case-sensitive APFS mount}"
 : "${OUTPUT_ROOT:?set OUTPUT_ROOT to the diagnostic output directory}"
 PROFILE=${1:-module-probe}
-case "$PROFILE" in baseline|module-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
+case "$PROFILE" in baseline|module-probe|kprobe-probe|kernelsu-compile-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
+KPROBES=0
+case "$PROFILE" in kprobe-probe|kernelsu-compile-probe) KPROBES=1 ;; esac
 PHASE=${2:-all}
-case "$PHASE" in all|host-tools|source|kernel) ;; *) echo "unsupported phase: $PHASE" >&2; exit 2 ;; esac
+case "$PHASE" in all|host-tools|source|kernel|kernelsu) ;; *) echo "unsupported phase: $PHASE" >&2; exit 2 ;; esac
+if [ "$PHASE" = kernelsu ] && [ "$PROFILE" != kernelsu-compile-probe ]; then
+    echo 'The kernelsu phase requires the explicit kernelsu-compile-probe profile.' >&2
+    exit 2
+fi
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || {
     echo 'The producer needs macOS arm64, not an ordinary Linux UML host.' >&2
     exit 2
@@ -35,26 +41,50 @@ if [ "$PHASE" = all ] || [ "$PHASE" = source ]; then
         > kernel/mainline-6.18/source-location.conf
     bash kernel/mainline-6.18/scripts/prepare-source.sh
     bash kernel/mainline-6.18/scripts/prepare-source.sh --verify --no-fetch
-    if [ "$PROFILE" = module-probe ]; then
+    if [ "$PROFILE" != baseline ]; then
         stage module-relocation-topic
+        arguments=()
+        if [ "$KPROBES" = 1 ]; then arguments+=(--kprobes); fi
         python3 "$SCRIPT_ROOT/apply_module_topic.py" --work "$WORK_ROOT" \
-            --source "$KERNEL_VOLUME/linux" --output "$OUTPUT_ROOT"
+            --source "$KERNEL_VOLUME/linux" --output "$OUTPUT_ROOT" "${arguments[@]}"
     fi
 fi
 
 if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
     stage android-kernel-build
     arguments=(--product android --slice arm64 --build "$KERNEL_VOLUME/build-android" --jobs 3)
-    if [ "$PROFILE" = module-probe ]; then arguments+=(--module-probe); fi
+    if [ "$PROFILE" != baseline ]; then arguments+=(--module-probe); fi
+    if [ "$KPROBES" = 1 ]; then arguments+=(--kprobe-probe); fi
     bash kernel/mainline-6.18/build/build-kernel.sh "${arguments[@]}"
 
-    if [ "$PROFILE" = module-probe ]; then
+    if [ "$PROFILE" != baseline ]; then
         stage module-relocation-link-audit
+        arguments=()
+        if [ "$KPROBES" = 1 ]; then arguments+=(--kprobes); fi
         python3 "$SCRIPT_ROOT/check_module_backend.py" \
             --kernel "$KERNEL_VOLUME/build-android/vmlinux" \
-            --output "$OUTPUT_ROOT/module-link-audit.json"
+            --output "$OUTPUT_ROOT/module-link-audit.json" "${arguments[@]}"
+    fi
+    if [ "$KPROBES" = 1 ]; then
+        stage kprobe-link-audit
+        python3 "$SCRIPT_ROOT/check_kprobe_backend.py" \
+            --kernel "$KERNEL_VOLUME/build-android/vmlinux" \
+            --config "$KERNEL_VOLUME/build-android/.config" \
+            --output "$OUTPUT_ROOT/kprobe-link-audit.json"
     fi
 
-    stage compile-complete
+    if [ "$PROFILE" = kernelsu-compile-probe ]; then
+        stage kernel-probe-complete
+    else
+        stage compile-complete
+    fi
     printf '%s\n' 'KernelSU port, module execution, runtime framework and IPA are NOT verified.'
+fi
+
+if [ "$PROFILE" = kernelsu-compile-probe ] && { [ "$PHASE" = all ] || [ "$PHASE" = kernelsu ]; }; then
+    stage kernelsu-compile-probe
+    python3 "$SCRIPT_ROOT/build_kernelsu.py" --work "$WORK_ROOT" \
+        --volume "$KERNEL_VOLUME" --output "$OUTPUT_ROOT"
+    stage compile-complete
+    printf '%s\n' 'Official KernelSU compile probe only; hooks, boot and authorization are NOT runtime verified.'
 fi

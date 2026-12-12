@@ -47,7 +47,14 @@ def topic_inputs() -> dict[str, str]:
             for path in paths if path.is_file() and not path.is_symlink()}
 
 
-def prepare(work: Path) -> None:
+def kprobe_inputs() -> dict[str, str]:
+    paths = [ROOT / "scripts/materialize_kprobe_topic.py", ROOT / "scripts/apply_module_topic.py"]
+    paths.extend(sorted((ROOT / "topics/arm64-uml-kprobes").rglob("*")))
+    return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in paths if path.is_file() and not path.is_symlink()}
+
+
+def prepare(work: Path, kernelsu_build: bool = False) -> None:
     pins = load_pins(ROOT / "sources.lock.json")
     work.mkdir(parents=True, exist_ok=True)
     for name in REPOSITORIES:
@@ -61,12 +68,29 @@ def prepare(work: Path) -> None:
         git(destination, "checkout", "--detach", "-q", "FETCH_HEAD")
         if git(destination, "rev-parse", "HEAD", capture=True) != pins[name]["commit"]:
             raise ValueError(f"source commit mismatch: {name}")
+    history = None
+    if kernelsu_build:
+        # Upstream Kbuild counts the complete pinned history and otherwise
+        # silently fetches --unshallow. Keep that network operation here, in
+        # source preparation, without overriding or inventing its version.
+        destination = work / "kernelsu"
+        git(destination, "config", "remote.origin.promisor", "true")
+        git(destination, "config", "remote.origin.partialclonefilter", "blob:none")
+        git(destination, "fetch", "--unshallow", "--filter=blob:none", "--no-tags",
+            "origin", pins["kernelsu"]["commit"])
+        if git(destination, "rev-parse", "--is-shallow-repository", capture=True) != "false":
+            raise ValueError("KernelSU history is still shallow")
+        count = int(git(destination, "rev-list", "--count", "HEAD", capture=True))
+        history = {"complete": True, "commit_count": count, "upstream_version": 30000 + count}
     patch = ROOT / "patches" / "kernarium-module-probe.patch"
     git(work / "kernarium", "apply", "--check", str(patch))
     git(work / "kernarium", "apply", str(patch))
     git(work / "kernarium", "diff", "--check")
     receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
-               "module_relocation_topic": {"applied": False, "inputs": topic_inputs()}}
+               "module_relocation_topic": {"applied": False, "inputs": topic_inputs()},
+               "kprobe_topic": {"applied": False, "inputs": kprobe_inputs()}}
+    if history is not None:
+        receipt["kernelsu_history"] = history
     (work / "source-receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
     )
@@ -75,4 +99,7 @@ def prepare(work: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    prepare(parser.parse_args().work.resolve())
+    parser.add_argument("--kernelsu-build", action="store_true",
+                        help="prepare complete pinned history for upstream Kbuild versioning")
+    args = parser.parse_args()
+    prepare(args.work.resolve(), args.kernelsu_build)

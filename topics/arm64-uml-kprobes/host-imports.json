@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "scope": "Explicit Darwin interfaces used by the kprobe RX memory backend, not an extension of the baseline module import inventory.",
+  "symbols": {
+    "vm_region_64": "Inspect the existing RX host region before replacement",
+    "vm_remap": "Publish a prepared RX page at the stopped kernel text address",
+    "mach_task_self_": "Mach task port data used by the SDK mach_task_self macro",
+    "mach_port_deallocate": "Release the region query's returned object port",
+    "sys_icache_invalidate": "Publish changed instructions to the instruction cache"
+  }
+}

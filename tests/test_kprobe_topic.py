@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Validate fixed Linux edit contexts and fail-before-write topic integration."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import materialize_kprobe_topic as topic
+from prepare_sources import ROOT, kprobe_inputs
+
+
+class KprobeTopic(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        self.source = self.root / "subset"
+        fixture = json.loads((ROOT / "tests/fixtures/kprobe-context.json").read_text())
+        self.original = {}
+        for name, meta in fixture["inputs"].items():
+            data = meta["text"].encode()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), meta["sha256"])
+            self.assertEqual(hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(), meta["blob"])
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            self.original[name] = data
+
+    def snapshot(self):
+        return {p.relative_to(self.source).as_posix(): p.read_bytes()
+                for p in self.source.rglob("*") if p.is_file() and not p.is_symlink()}
+
+    def test_pinned_contexts_and_payload(self):
+        topic.materialize_topic(self.source)
+        result = self.snapshot()
+        self.assertEqual(set(result), set(topic.EDITED) | set(topic.FILES))
+        for name in topic.FILES:
+            self.assertEqual(result[name], (topic.PAYLOAD / name).read_bytes())
+        for name in topic.EDITED:
+            self.assertNotEqual(result[name], self.original[name])
+        with self.assertRaises(ValueError):
+            topic.materialize_topic(self.source)
+        self.assertEqual(result, self.snapshot())
+
+    def test_bad_last_input_does_not_partially_write(self):
+        path = self.source / topic.EDITED[-1]
+        path.write_text("unreviewed upstream code\n")
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            topic.materialize_topic(self.source)
+        self.assertEqual(before, self.snapshot())
+
+    def test_duplicate_context_rejected_without_writes(self):
+        path = self.source / "arch/um/kernel/uml.lds.S"
+        path.write_bytes(path.read_bytes() + b"    IRQENTRY_TEXT\n")
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            topic.materialize_topic(self.source)
+        self.assertEqual(before, self.snapshot())
+
+    def test_symlink_input_cannot_write_outside_subset(self):
+        path = self.source / topic.EDITED[-1]
+        external = self.root / "outside"
+        external.write_bytes(path.read_bytes())
+        path.unlink()
+        try:
+            path.symlink_to(external)
+        except OSError as error:
+            self.skipTest(f"symlink creation not available: {error}")
+        before = external.read_bytes()
+        with self.assertRaises(ValueError):
+            topic.materialize_topic(self.source)
+        self.assertEqual(before, external.read_bytes())
+        self.assertFalse((self.source / topic.FILES[0]).exists())
+
+    def test_input_inventory_covers_editor_and_all_payload(self):
+        inputs = kprobe_inputs()
+        self.assertIn("scripts/materialize_kprobe_topic.py", inputs)
+        for name in topic.FILES:
+            self.assertIn("topics/arm64-uml-kprobes/" + name, inputs)
+        self.assertIn("topics/arm64-uml-kprobes/host-imports.json", inputs)
+
+
+if __name__ == "__main__":
+    unittest.main()

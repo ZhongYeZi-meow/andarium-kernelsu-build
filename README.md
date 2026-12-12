@@ -11,8 +11,12 @@
 - `baseline`：构建未开启模块的 Android 内核，验证 Apple 工具链和原始源码回放。
 - `module-probe`：构建开启模块的实验内核和独立 `.ko` 自测模块，暴露架构、链接和模块 ABI 问题。
   该 profile 还将受限的 AArch64 RELA 后端作为 Linux topic 接入，并运行算法单测及链接检查。
+- `kprobe-probe`：在模块实验上接入 Darwin arm64 BRK/XOL 和 kretprobe 后端，
+  验证解码、状态机、真实宿主信号及 RX 页替换，并构建、审计开启探针的 Android 内核。
+- `kernelsu-compile-probe`：在同一后端上额外编译未修改的官方 KernelSU；
+  单独记录 Kconfig 前提、实际编译和模块链接结果，失败保留原始诊断。
 
-当前这两个 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
+这些 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
 官方 KernelSU 的 UML 系统调用、寄存器和 hook，并验证 iOS 上的可执行模块内存。
 一次编译成功不代表模块已加载、Manager 已识别，或 root 已获授权。
 
@@ -54,5 +58,11 @@ userspace overlay，并通过 `verify-replay.sh --skip-build` 验证生成结果
 Kernarium 的 `build/build-kernel.sh` 构建；独立 CMake 工程仅用于算法单测。
 超出 CALL26/JUMP26 范围的调用会拒绝加载，当前没有 PLT、MOVW 或 livepatch 支持。
 因此即使后端单测和内核编译都通过，也不能当作 `.ko` 已运行或 KernelSU 已接入。
+
+[kprobe topic](topics/arm64-uml-kprobes/README.md) 使用同一生成和回放流程。
+`tests/kprobes` 的 Linux/macOS 算法测试启用 ASan/UBSan；Darwin 另运行不带 sanitizer
+的真实 A64 BRK/XOL 测试。报告要求两个 CTest 的 JUnit 执行记录，而不是只看步骤退出码。
+Linux registry、调度器和 stop-machine 在 harness 内仍是 test doubles；整内核探针执行
+与签名 iOS text 替换必须另行验证，宿主 macOS 测试不提供这两项结论。
 
 本仓库代码按 GPL-2.0-or-later 授权；第三方源码保留各自原有许可证。

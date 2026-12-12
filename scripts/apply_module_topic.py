@@ -10,7 +10,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from prepare_sources import ROOT, topic_inputs
+from prepare_sources import ROOT, topic_inputs, kprobe_inputs
+import materialize_kprobe_topic as kprobe_topic
 
 COMMON = "codex/linux-6.18-common"
 ARM64 = "codex/linux-6.18-darwin"
@@ -52,7 +53,7 @@ def materialize_topic(source: Path) -> None:
                         encoding="utf-8", newline="\n")
 
 
-def apply(work: Path, source: Path, output: Path) -> None:
+def apply(work: Path, source: Path, output: Path, kprobes: bool = False) -> None:
     if sys.platform != "darwin":
         raise ValueError("Linux topics are replayed only on the case-sensitive macOS runner")
     kernarium = work / "kernarium"
@@ -61,6 +62,9 @@ def apply(work: Path, source: Path, output: Path) -> None:
     topic = receipt["module_relocation_topic"]
     if topic["applied"] or topic["inputs"] != topic_inputs():
         raise ValueError("topic already applied or its reviewed inputs changed")
+    probes = receipt["kprobe_topic"]
+    if kprobes and (probes["applied"] or probes["inputs"] != kprobe_inputs()):
+        raise ValueError("kprobe topic already applied or its reviewed inputs changed")
     prepare = "kernel/mainline-6.18/scripts/prepare-source.sh"
     regenerate = "kernel/mainline-6.18/scripts/rebase-patches.sh"
     # Canonical preparation checks the source's provenance and filesystem.
@@ -80,7 +84,18 @@ def apply(work: Path, source: Path, output: Path) -> None:
         "Reject unsupported operations, far branches requiring PLTs, and published text. "
         "Keep the relocation ABI independent of the userspace slice.")
     topic_commit = git(source, "rev-parse", "HEAD", capture=True)
-    git(source, "rebase", "--onto", topic_commit, old_common, ARM64)
+    head = topic_commit
+    if kprobes:
+        kprobe_topic.materialize_topic(source)
+        git(source, "add", "--", *kprobe_topic.FILES, *kprobe_topic.EDITED)
+        git(source, "diff", "--cached", "--check")
+        git(source, "commit", "-m", "arm64/um: implement opt-in Darwin BRK and return probes",
+            "-m", "Preserve logical IRQ and per-CPU probe state through native A64 XOL traps. "
+            "Publish RX slots and propagate text replacement errors. "
+            "Reject unsupported instructions and keep signed iOS text unqualified.")
+        head = git(source, "rev-parse", "HEAD", capture=True)
+        probes.update({"applied": True, "topic_commit": head})
+    git(source, "rebase", "--onto", head, old_common, ARM64)
     # These are the only writers of generated patches, series and final trees.
     run(kernarium, "bash", regenerate)
     run(kernarium, "bash", regenerate, "--slice", "x86_64", timeout=900)
@@ -125,6 +140,10 @@ def apply(work: Path, source: Path, output: Path) -> None:
     run(kernarium, "bash", "kernel/mainline-6.18/scripts/verify-replay.sh",
         "--work-root", str(source.parent / "verify-module-topic"), "--skip-build", timeout=1500)
     topic["fresh_replay_verification"] = "passed"
+    if kprobes:
+        for key in ("arm64_tree", "x86_64_tree", "generated_files_sha256",
+                    "generated_diff_sha256", "managed_branch_verification", "fresh_replay_verification"):
+            probes[key] = topic[key]
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(topic, indent=2))
 
@@ -134,5 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--kprobes", action="store_true")
     args = parser.parse_args()
-    apply(args.work.resolve(), args.source.resolve(), args.output.resolve())
+    apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes)

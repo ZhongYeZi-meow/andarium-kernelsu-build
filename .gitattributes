@@ -7,5 +7,7 @@
 *.c text eol=lf
 *.h text eol=lf
 *.cpp text eol=lf
+*.S text eol=lf
+*.hpp text eol=lf
 *.json text eol=lf
 CMakeLists.txt text eol=lf

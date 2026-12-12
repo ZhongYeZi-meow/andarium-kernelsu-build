@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import shutil
 import struct
+import xml.etree.ElementTree as ET
 
 from prepare_sources import ROOT, load_pins
 
@@ -39,6 +40,8 @@ def status(profile: str, outcome: str, kernel: bool, probe: bool) -> dict:
         "kernel_elf_present": kernel,
         "probe_elf_present": probe,
         "module_execution": "not-run",
+        "linux_kprobe_execution": "not-run",
+        "ios_signed_text": "not-tested",
         "kernelsu_compilation": "not-run",
         "kernelsu_manager_and_authorization": "not-run",
         "runtime_framework": "not-built",
@@ -47,8 +50,32 @@ def status(profile: str, outcome: str, kernel: bool, probe: bool) -> dict:
     }
 
 
+def kprobe_test_results(output: Path, outcome: str) -> dict:
+    expected = ("uml-kprobe-state-and-decoder", "uml-kprobe-darwin-real-brk")
+    result = {name: "not-run" for name in expected}
+    path = output / "kprobe-tests.xml"
+    if not path.is_file():
+        return result
+    try:
+        tree = ET.parse(path)
+        seen = set()
+        for case in tree.iter("testcase"):
+            name = case.get("name")
+            if name in expected:
+                if name in seen:
+                    return {key: "invalid-evidence" for key in expected}
+                seen.add(name)
+                passed = (outcome == "success" and case.get("status") == "run"
+                          and not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")))
+                result[name] = "passed" if passed else "failed"
+    except ET.ParseError:
+        return {name: "invalid-evidence" for name in expected}
+    return result
+
+
 def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
-            relocation_tests: str = "skipped") -> None:
+            relocation_tests: str = "skipped", kernelsu_outcome: str = "skipped",
+            kprobe_tests: str = "skipped") -> None:
     output.mkdir(parents=True, exist_ok=True)
     build = volume / "build-android"
     kernel = build / "vmlinux"
@@ -58,9 +85,33 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
     audit_path = output / "module-link-audit.json"
     audit = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else {}
     result["module_relocation_link_audit"] = audit.get("status", "not-run")
-    if profile == "module-probe" and outcome == "success":
+    if profile != "baseline" and outcome == "success":
         if audit.get("status") != "passed" or relocation_tests != "success":
             result["compilation"] = "failed"
+        elif not kernel.is_file() or file_sha256(kernel) != audit.get("kernel_sha256"):
+            result["compilation"] = "failed"
+            result["module_relocation_link_audit"] = "kernel-hash-mismatch"
+    if profile in ("kprobe-probe", "kernelsu-compile-probe"):
+        kprobe_audit_path = output / "kprobe-link-audit.json"
+        kprobe_audit = json.loads(kprobe_audit_path.read_text()) if kprobe_audit_path.exists() else {}
+        result["kprobe_link_audit"] = kprobe_audit.get("status", "not-run")
+        result["kprobe_backend_tests"] = kprobe_test_results(output, kprobe_tests)
+        if (kprobe_audit.get("status") != "passed"
+                or not all(value == "passed" for value in result["kprobe_backend_tests"].values())):
+            result["compilation"] = "failed"
+        elif (not kernel.is_file() or not (build / ".config").is_file()
+              or file_sha256(kernel) != kprobe_audit.get("kernel_sha256")
+              or file_sha256(build / ".config") != kprobe_audit.get("config_sha256")):
+            result["compilation"] = "failed"
+            result["kprobe_link_audit"] = "input-hash-mismatch"
+    ksu = {}
+    if profile == "kernelsu-compile-probe":
+        ksu_path = output / "kernelsu-build.json"
+        ksu = json.loads(ksu_path.read_text()) if ksu_path.exists() else {}
+        result["kernelsu_compilation"] = ksu.get("compilation", "not-run")
+        result["kernelsu_link_audit"] = ksu.get("link_audit", {}).get("status", "not-run")
+        result["kernelsu_kconfig_prerequisites"] = ksu.get("prerequisites", {}).get("status", "not-run")
+        result["kernelsu_build_outcome"] = kernelsu_outcome
     result["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     result["sources"] = load_pins(ROOT / "sources.lock.json")
     stage = output / "stage.txt"
@@ -74,10 +125,16 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         "module-link-audit.json": audit_path,
         "generated-kernel-series.patch": output / "generated-kernel-series.patch",
         "relocation-tests.log": output / "relocation-tests.log",
+        "kprobe-link-audit.json": output / "kprobe-link-audit.json",
+        "kprobe-tests.log": output / "kprobe-tests.log",
+        "kprobe-tests.xml": output / "kprobe-tests.xml",
+        "kernelsu-build.json": output / "kernelsu-build.json",
+        "kernelsu-build.log": output / "kernelsu-build.log",
+        "kernelsu-uml-interfaces.tar.gz": output / "kernelsu-uml-interfaces.tar.gz",
     }
     if result["compilation"] == "passed":
         files["experimental-vmlinux"] = kernel
-        if profile == "module-probe":
+        if profile != "baseline":
             files["kernarium_module_probe.ko"] = module
     else:
         # Failed gates must retain the actual evidence without publishing it
@@ -86,6 +143,14 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
             files["diagnostic-vmlinux"] = kernel
         if result["probe_elf_present"]:
             files["diagnostic-module-probe.ko"] = module
+    if profile == "kernelsu-compile-probe":
+        ksu_module = build / "external-module/kernelsu.ko"
+        if ksu_module.is_file():
+            valid = (kernelsu_outcome == "success" and ksu.get("compilation") == "passed"
+                     and ksu.get("prerequisites", {}).get("status") == "passed"
+                     and ksu.get("link_audit", {}).get("status") == "passed"
+                     and file_sha256(ksu_module) == ksu["link_audit"].get("module_sha256"))
+            files["experimental-kernelsu.ko" if valid else "diagnostic-kernelsu.ko"] = ksu_module
     inventory = {}
     for name, source in files.items():
         if not source.is_file() or source.is_symlink():
@@ -95,7 +160,7 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
             shutil.copyfile(source, destination)
         inventory[name] = {"size": destination.stat().st_size, "sha256": file_sha256(destination)}
     result["inventory"] = inventory
-    if profile == "module-probe" and result["compilation"] == "passed":
+    if profile != "baseline" and result["compilation"] == "passed":
         if inventory["experimental-vmlinux"]["sha256"] != audit.get("kernel_sha256"):
             result["compilation"] = "failed"
             result["module_relocation_link_audit"] = "kernel-hash-mismatch"
@@ -110,6 +175,8 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
     print(json.dumps(result, indent=2))
     if outcome == "success" and result["compilation"] != "passed":
         raise SystemExit("producer exited successfully without the required AArch64 ELF outputs")
+    if kernelsu_outcome == "success" and "experimental-kernelsu.ko" not in inventory:
+        raise SystemExit("KernelSU step exited successfully without verified module evidence")
 
 
 if __name__ == "__main__":
@@ -117,8 +184,11 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--volume", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--profile", choices=("baseline", "module-probe"), required=True)
+    parser.add_argument("--profile", choices=("baseline", "module-probe", "kprobe-probe", "kernelsu-compile-probe"), required=True)
     parser.add_argument("--outcome", choices=("success", "failure", "cancelled", "skipped"), required=True)
     parser.add_argument("--relocation-tests", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
+    parser.add_argument("--kernelsu-outcome", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
+    parser.add_argument("--kprobe-tests", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
     args = parser.parse_args()
-    collect(args.work, args.volume, args.output, args.profile, args.outcome, args.relocation_tests)
+    collect(args.work, args.volume, args.output, args.profile, args.outcome, args.relocation_tests,
+            args.kernelsu_outcome, args.kprobe_tests)

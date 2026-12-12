@@ -49,11 +49,17 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
 python3() {
     case "$1" in
     */apply_module_topic.py)
-        echo topic >> "$TRACE"
+        case " $* " in *' --kprobes '*) echo 'topic --kprobes' >> "$TRACE" ;; *) echo topic >> "$TRACE" ;; esac
         if [ "${FAIL_TOPIC:-0}" = 1 ]; then return 24; fi ;;
     */check_module_backend.py)
-        echo audit >> "$TRACE"
+        case " $* " in *' --kprobes '*) echo 'audit --kprobes' >> "$TRACE" ;; *) echo audit >> "$TRACE" ;; esac
         if [ "${FAIL_AUDIT:-0}" = 1 ]; then return 25; fi ;;
+    */check_kprobe_backend.py)
+        echo kprobe-audit >> "$TRACE"
+        if [ "${FAIL_KPROBE_AUDIT:-0}" = 1 ]; then return 26; fi ;;
+    */build_kernelsu.py)
+        echo kernelsu >> "$TRACE"
+        if [ "${FAIL_KERNELSU:-0}" = 1 ]; then return 27; fi ;;
     *) return 99 ;;
     esac
 }
@@ -146,6 +152,40 @@ python3() {
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.output.exists())
+
+    def test_kprobe_profile_selects_topic_and_both_audits(self):
+        result = self.run_wrapper(profile="kprobe-probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("topic --kprobes", self.calls())
+        self.assertTrue(self.calls()[-3].endswith("--jobs 3 --module-probe --kprobe-probe"))
+        self.assertEqual(self.calls()[-2:], ["audit --kprobes", "kprobe-audit"])
+        self.assertEqual(self.stage(), "compile-complete")
+
+    def test_failed_kprobe_audit_cannot_reach_compile_complete(self):
+        self.env["FAIL_KPROBE_AUDIT"] = "1"
+        result = self.run_wrapper(profile="kprobe-probe", phase="kernel")
+        self.assertEqual(result.returncode, 26, result.stderr)
+        self.assertEqual(self.stage(), "kprobe-link-audit")
+
+    def test_kernelsu_phase_does_not_repeat_host_tools_or_source(self):
+        result = self.run_wrapper(profile="kernelsu-compile-probe", phase="kernelsu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["kernelsu"])
+        self.assertEqual(self.stage(), "compile-complete")
+
+    def test_kernelsu_failure_is_not_swallowed(self):
+        self.env["FAIL_KERNELSU"] = "1"
+        result = self.run_wrapper(profile="kernelsu-compile-probe", phase="kernelsu")
+        self.assertEqual(result.returncode, 27, result.stderr)
+        self.assertEqual(self.stage(), "kernelsu-compile-probe")
+
+    def test_kernelsu_phase_requires_explicit_profile(self):
+        for profile in ("baseline", "module-probe", "kprobe-probe"):
+            with self.subTest(profile=profile):
+                result = self.run_wrapper(profile=profile, phase="kernelsu")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(self.calls(), [])
+                self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":

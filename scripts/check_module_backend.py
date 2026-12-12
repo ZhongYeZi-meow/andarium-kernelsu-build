@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Elf:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, expected_type: int = 3):
         self.data = data
         if (len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01"
-                or struct.unpack_from("<HH", data, 16) != (3, 183)):
-            raise ValueError("expected an ELF64 little-endian AArch64 ET_DYN kernel")
+                or struct.unpack_from("<HH", data, 16) != (expected_type, 183)):
+            raise ValueError(f"expected an ELF64 little-endian AArch64 file of type {expected_type}")
         offset = struct.unpack_from("<Q", data, 40)[0]
         size, count, strings = struct.unpack_from("<HHH", data, 58)
         if size != 64 or not count or strings >= count:
@@ -40,7 +40,7 @@ class Elf:
         return self.data[offset:offset + size]
 
     def contents(self, index: int) -> bytes:
-        if index >= len(self.sections):
+        if not 0 <= index < len(self.sections):
             raise ValueError("invalid ELF section index")
         section = self.sections[index]
         if section["kind"] == 8:
@@ -50,7 +50,7 @@ class Elf:
     @staticmethod
     def string(data: bytes, offset: int) -> str:
         end = data.find(b"\0", offset)
-        if offset >= len(data) or end < 0:
+        if not 0 <= offset < len(data) or end < 0:
             raise ValueError("malformed ELF string")
         return data[offset:end].decode("ascii")
 
@@ -75,13 +75,16 @@ class Elf:
         return symbols
 
 
-def audit(data: bytes, reference: dict) -> dict:
+def audit(data: bytes, reference: dict, *, kprobes: bool = False) -> dict:
     elf = Elf(data)
     symbols = elf.symbols()
     imports = {s["name"] for s in symbols if s["section_index"] == 0 and s["name"]}
     if reference.get("schema") != 1 or "apply_relocate_add" in reference["symbols"]:
         raise ValueError("invalid reference import inventory")
-    unexpected = imports - set(reference["symbols"])
+    additions = {}
+    if kprobes:
+        additions = json.loads((ROOT / "topics/arm64-uml-kprobes/host-imports.json").read_text())["symbols"]
+    unexpected = imports - set(reference["symbols"]) - set(additions)
     if unexpected:
         raise ValueError(f"new or forbidden unresolved symbols: {sorted(unexpected)}")
     definitions = []
@@ -113,7 +116,8 @@ def audit(data: bytes, reference: dict) -> dict:
         "defined_functions": definitions,
         "undefined_symbol_count": len(imports),
         "undefined_symbols": sorted(imports),
-        "new_undefined_symbols": [],
+        "new_undefined_symbols": sorted(imports - set(reference["symbols"])),
+        "reviewed_kprobe_host_imports": {name: reason for name, reason in additions.items() if name in imports},
         "reference_kernel_sha256": reference["reference_kernel_sha256"],
         "scope": "Static link regression check, not proof of host symbol resolution or module execution",
         "module_execution": "not-run",
@@ -124,12 +128,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--kprobes", action="store_true")
     args = parser.parse_args()
     reference = json.loads((ROOT / "topics/arm64-module-relocations/reference-imports.json").read_text())
     data = None
     try:
         data = args.kernel.read_bytes()
-        result = audit(data, reference)
+        result = audit(data, reference, kprobes=args.kprobes)
     except (ValueError, OSError) as error:
         result = {"status": "failed", "error": str(error), "module_execution": "not-run"}
         if data is not None:

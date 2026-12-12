@@ -38,10 +38,10 @@ index 35fbdf7..71baca6 100644
  			uml_config_value=${uml_config_value#\"}
  			uml_config_value=${uml_config_value%\"}
 diff --git a/kernel/mainline-6.18/README.md b/kernel/mainline-6.18/README.md
-index 389f745..3f2568c 100644
+index 389f745..e6fe575 100644
 --- a/kernel/mainline-6.18/README.md
 +++ b/kernel/mainline-6.18/README.md
-@@ -105,6 +105,13 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
+@@ -105,6 +105,23 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
  and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
  accepted artifact.
  
@@ -51,24 +51,35 @@ index 389f745..3f2568c 100644
 +check remains in effect, and the release publisher still rejects its output.
 +The probe is Android-only because it qualifies the Android root-module path.
 +Module execution and KernelSU integration are not established by compilation.
++The optional external-module compile probe uses this same build context after
++installing target UAPI headers. Its object selector does not satisfy external
++Kconfig dependencies, and it leaves the release policy unchanged.
++
++Adding `--kprobe-probe` enables the experimental Darwin arm64 BRK/XOL and
++return-probe backend. The shared topic is available to the arm64 slice but
++does not advertise probes for the x86-64 userspace slice. Its host must permit
++unsigned RX slots and RX text-page replacement; signed iOS text is not
++qualified. A kernel build does not establish probe execution or KernelSU
++authorization, and this configuration is not an accepted artifact.
 +
  ### Kernel self-protection
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index 3092a40..2ef0788 100755
+index 3092a40..7bc54f5 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
-@@ -25,7 +25,7 @@ usage()
+@@ -25,7 +25,8 @@ usage()
  	cat <<'EOF'
  Usage: kernel/mainline-6.18/build/build-kernel.sh \
         --build PATH [--slice arm64|x86_64] [--jobs N]
 -       [--product linux|android] [--lockdep]
-+       [--product linux|android] [--lockdep] [--module-probe]
++       [--product linux|android] [--lockdep] [--module-probe] [--kprobe-probe]
++       [--external-module PATH --external-symbol NAME]
  
  The compiler, linker, make program, cross prefix, and tool overrides are
  configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
-@@ -51,6 +51,11 @@ The source is always read from the required, Git-ignored
+@@ -51,6 +52,21 @@ The source is always read from the required, Git-ignored
  kernel/mainline-6.18/source-location.conf. --lockdep also applies
  config/lockdep.fragment last, for a lock-checking probe kernel, which is never
  an accepted artifact.
@@ -77,18 +88,31 @@ index 3092a40..2ef0788 100755
 +It preserves every other Android policy check. Its output is not a release
 +artifact, does not enable KernelSU, and must not be published or installed
 +as an accepted runtime. A successful build is not a module execution test.
++--kprobe-probe requires --module-probe and additionally enables the experimental
++Darwin arm64 BRK/XOL backend. It requires a host that permits unsigned RX memory
++and text replacement; it does not qualify signed iOS code or KernelSU runtime.
++--external-module and --external-symbol require --module-probe. After the
++kernel and self-test module, install target UAPI headers and compile this
++external source with CONFIG_NAME=m in the same Kbuild context. This selects
++an external object only; it does not satisfy its Kconfig dependencies or
++establish architecture, hook, loader, or runtime support. The external output
++is under BUILD_PATH/external-module, with external-module-stage.txt recording
++whether the build reached headers, external Kbuild, or completion.
  EOF
  }
  
-@@ -58,6 +63,7 @@ BUILD_DIR=''
+@@ -58,6 +74,10 @@ BUILD_DIR=''
  SLICE=arm64
  PRODUCT=linux
  LOCKDEP=0
 +MODULE_PROBE=0
++KPROBE_PROBE=0
++EXTERNAL_MODULE=''
++EXTERNAL_SYMBOL=''
  while [ "$#" -gt 0 ]; do
  	case "$1" in
  	--slice)
-@@ -84,6 +90,10 @@ while [ "$#" -gt 0 ]; do
+@@ -84,6 +104,24 @@ while [ "$#" -gt 0 ]; do
  		LOCKDEP=1
  		shift
  		;;
@@ -96,10 +120,24 @@ index 3092a40..2ef0788 100755
 +		MODULE_PROBE=1
 +		shift
 +		;;
++	--kprobe-probe)
++		KPROBE_PROBE=1
++		shift
++		;;
++	--external-module)
++		[ "$#" -ge 2 ] && [ -n "$2" ] || fail "--external-module requires a path"
++		EXTERNAL_MODULE=$2
++		shift 2
++		;;
++	--external-symbol)
++		[ "$#" -ge 2 ] && [ -n "$2" ] || fail "--external-symbol requires a name"
++		EXTERNAL_SYMBOL=$2
++		shift 2
++		;;
  	-h|--help)
  		usage
  		exit 0
-@@ -107,6 +117,10 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+@@ -107,6 +145,23 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
  	usage >&2
  	exit 2
  }
@@ -107,15 +145,31 @@ index 3092a40..2ef0788 100755
 +	[ "$PRODUCT" = android ] && [ "$SLICE" = arm64 ] && [ "$LOCKDEP" -eq 0 ] ||
 +		fail "--module-probe requires --product android --slice arm64 without --lockdep"
 +fi
++if [ "$KPROBE_PROBE" -eq 1 ]; then
++	[ "$MODULE_PROBE" -eq 1 ] || fail "--kprobe-probe requires --module-probe"
++fi
++if [ -n "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ]; then
++	[ "$MODULE_PROBE" -eq 1 ] && [ -n "$EXTERNAL_MODULE" ] && [ -n "$EXTERNAL_SYMBOL" ] ||
++		fail "external modules require --module-probe, --external-module and --external-symbol"
++	case "$EXTERNAL_SYMBOL" in
++	CONFIG_*|[!A-Z]*|*[!A-Z0-9_]*) fail "external symbol must be an uppercase name without CONFIG_" ;;
++	esac
++	[ -f "$EXTERNAL_MODULE/Kbuild" ] || [ -f "$EXTERNAL_MODULE/Makefile" ] ||
++		fail "external module has no Kbuild or Makefile: $EXTERNAL_MODULE"
++	EXTERNAL_MODULE=$(CDPATH= cd -- "$EXTERNAL_MODULE" && pwd -P)
++fi
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -272,18 +286,34 @@ fi
+@@ -272,18 +327,37 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
 +if [ "$MODULE_PROBE" -eq 1 ]; then
 +	set -- "$@" "$CONFIG_DIR/module-probe.fragment"
++fi
++if [ "$KPROBE_PROBE" -eq 1 ]; then
++	set -- "$@" "$CONFIG_DIR/kprobe-probe.fragment"
 +fi
  uml_kernel_config_compose "$SOURCE_DIR" "$BUILD_DIR/.config" "$@" ||
  	fail "cannot compose the kernel configuration"
@@ -146,7 +200,7 @@ index 3092a40..2ef0788 100755
  		fail "the Android kernel configuration violates its product policy"
  fi
  run_make -j"$UML_KERNEL_JOBS"
-@@ -296,4 +326,13 @@ if [ "$(uname -s)" = Darwin ]; then
+@@ -296,4 +370,27 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -159,7 +213,38 @@ index 3092a40..2ef0788 100755
 +		fail "module build completed without producing the probe .ko"
 +	printf '%s\n' "experimental module build only; execution and KernelSU are NOT verified"
 +fi
++if [ -n "$EXTERNAL_MODULE" ]; then
++	external_build="$BUILD_DIR/external-module"
++	mkdir -p -- "$external_build"
++	printf '%s\n' uapi-headers >"$BUILD_DIR/external-module-stage.txt"
++	run_make -j"$UML_KERNEL_JOBS" "INSTALL_HDR_PATH=$BUILD_DIR/usr" headers_install
++	[ -s "$BUILD_DIR/usr/include/linux/unistd.h" ] ||
++		fail "target UAPI headers were not installed"
++	printf '%s\n' module-kbuild >"$BUILD_DIR/external-module-stage.txt"
++	# Do not override architecture capabilities, disable modpost failures, or
++	# turn a Kconfig dependency into a claimed feature. This is a compile probe.
++	run_make -k -j"$UML_KERNEL_JOBS" "M=$EXTERNAL_MODULE" \
++		"MO=$external_build" "CONFIG_$EXTERNAL_SYMBOL=m" modules
++	printf '%s\n' complete >"$BUILD_DIR/external-module-stage.txt"
++fi
  printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
+diff --git a/kernel/mainline-6.18/config/kprobe-probe.fragment b/kernel/mainline-6.18/config/kprobe-probe.fragment
+new file mode 100644
+index 0000000..2bb1471
+--- /dev/null
++++ b/kernel/mainline-6.18/config/kprobe-probe.fragment
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Experimental Darwin arm64 BRK/XOL backend; not a release configuration.
++CONFIG_UML_ARM64_KPROBES=y
++CONFIG_KPROBES=y
++CONFIG_KRETPROBES=y
++CONFIG_KALLSYMS=y
++CONFIG_KALLSYMS_ALL=y
++# CONFIG_KPROBES_ON_FTRACE is not set
++# CONFIG_OPTPROBES is not set
++# CONFIG_KPROBE_EVENTS is not set
++# CONFIG_KRETPROBE_ON_RETHOOK is not set
 diff --git a/kernel/mainline-6.18/config/module-probe.fragment b/kernel/mainline-6.18/config/module-probe.fragment
 new file mode 100644
 index 0000000..7a0fdfb
@@ -254,7 +339,7 @@ index 0000000..66d813e
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("Darwin UML module execution probe; not KernelSU");
 diff --git a/tests/tooling/kernel/test_config_fragments.sh b/tests/tooling/kernel/test_config_fragments.sh
-index 5210b6f..8f27c35 100755
+index 5210b6f..7cb17ed 100755
 --- a/tests/tooling/kernel/test_config_fragments.sh
 +++ b/tests/tooling/kernel/test_config_fragments.sh
 @@ -47,6 +47,7 @@ cat >"$TEST_ROOT/overlay.fragment" <<'EOF'
@@ -315,3 +400,25 @@ index 5210b6f..8f27c35 100755
  check_mismatch '# CONFIG_SELECTED is not set' \
  	"CONFIG_SELECTED: $TEST_ROOT/mismatch.fragment requested n, resolved y"
  check_mismatch 'CONFIG_NR=32' \
+@@ -235,4 +246,21 @@ list_problems=$(awk '
+ 	fail "the Android symbol lists contradict the fragments"
+ }
+ 
++# Probe configurations remain explicit and cannot turn an absent backend into
++# a successful build merely by requesting KPROBES in the input fragment.
++KPROBE_FRAGMENT="$ANDROID_CONFIG_DIR/kprobe-probe.fragment"
++: >"$CONFIG_LOG"
++uml_kernel_config_compose "$SOURCE" "$CONFIG" "$TEST_ROOT/base.fragment" \
++	"$ANDROID_CONFIG_DIR/module-probe.fragment" "$KPROBE_FRAGMENT" ||
++	fail "experimental module and kprobe fragments did not compose"
++for symbol in MODULES UML_ARM64_KPROBES KPROBES KRETPROBES; do
++	grep -F "[--keep-case][-e][$symbol]" "$CONFIG_LOG" >/dev/null ||
++		fail "probe composition did not request $symbol"
++done
++expect_diagnostic "CONFIG_KPROBES: $KPROBE_FRAGMENT requested y, resolved absent" \
++	uml_kernel_config_verify "$TEST_ROOT/resolved.config" "$KPROBE_FRAGMENT"
++expect_diagnostic "--kprobe-probe requires --module-probe" \
++	sh "$ROOT_DIR/kernel/mainline-6.18/build/build-kernel.sh" \
++	--build "$TEST_ROOT/build" --product android --kprobe-probe
++
+ printf '%s\n' "kernel config fragment composition tests passed"
