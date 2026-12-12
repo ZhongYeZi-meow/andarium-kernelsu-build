@@ -67,8 +67,9 @@ class Elf:
             data = self.bounded(section["offset"], section["size"])
             for name, info, other, index, value, size in struct.iter_unpack("<IBBHQQ", data):
                 symbols.append({"name": self.string(strings, name), "binding": info >> 4,
-                                "type": info & 15, "section_index": index, "value": value,
-                                "size": size, "table": section["name"]})
+                                "type": info & 15, "visibility": other & 3,
+                                "section_index": index, "value": value,
+                                "size": size, "table": section["name"], "table_kind": section["kind"]})
         if not found:
             raise ValueError("kernel has no symbol table")
         return symbols
@@ -88,16 +89,21 @@ def audit(data: bytes, reference: dict) -> dict:
         if symbol["name"] != "apply_relocate_add":
             continue
         index = symbol["section_index"]
-        if (symbol["binding"] != 1 or symbol["type"] != 2 or symbol["size"] == 0
+        # UML's arch/um/kernel/dyn.lds.S uses VERSION { { local: *; }; }.
+        # Internal functions therefore become STB_LOCAL in the final .symtab;
+        # requiring a dynamic/global export rejects a legitimate backend.
+        # Undefined, weak, non-function and empty symbols are still forbidden.
+        if (symbol["binding"] not in (0, 1) or symbol["type"] != 2 or symbol["size"] == 0
+                or (symbol["binding"] == 0 and (symbol["table"] != ".symtab" or symbol["table_kind"] != 2))
                 or index == 0 or index >= len(elf.sections)):
-            raise ValueError("apply_relocate_add is not a nonempty global function definition")
+            raise ValueError(f"apply_relocate_add is not a nonempty non-weak function definition: {symbol}")
         section = elf.sections[index]
         if (section["flags"] & 6 != 6 or section["kind"] == 8
                 or symbol["value"] < section["address"]
                 or symbol["value"] + symbol["size"] > section["address"] + section["size"]):
             raise ValueError("apply_relocate_add is outside allocated executable code")
         definitions.append(symbol)
-    if not definitions or not any(s["table"] == ".symtab" for s in definitions):
+    if not definitions or not any(s["table"] == ".symtab" and s["table_kind"] == 2 for s in definitions):
         raise ValueError("full kernel symtab lacks apply_relocate_add")
     return {
         "schema": 1,
@@ -120,10 +126,22 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     reference = json.loads((ROOT / "topics/arm64-module-relocations/reference-imports.json").read_text())
+    data = None
     try:
-        result = audit(args.kernel.read_bytes(), reference)
+        data = args.kernel.read_bytes()
+        result = audit(data, reference)
     except (ValueError, OSError) as error:
-        args.output.write_text(json.dumps({"status": "failed", "error": str(error)}, indent=2) + "\n")
+        result = {"status": "failed", "error": str(error), "module_execution": "not-run"}
+        if data is not None:
+            result["kernel_sha256"] = hashlib.sha256(data).hexdigest()
+            try:
+                symbols = Elf(data).symbols()
+                result["backend_symbols"] = [s for s in symbols if s["name"] == "apply_relocate_add"]
+                result["undefined_symbols"] = sorted({s["name"] for s in symbols
+                                                       if s["name"] and s["section_index"] == 0})
+            except ValueError:
+                pass  # Preserve the original malformed-ELF failure.
+        args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         raise SystemExit(str(error))
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))

@@ -14,6 +14,14 @@ import struct
 from prepare_sources import ROOT, load_pins
 
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def elf_identity(path: Path, expected_type: int) -> bool:
     if not path.is_file():
         return False
@@ -71,6 +79,13 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         files["experimental-vmlinux"] = kernel
         if profile == "module-probe":
             files["kernarium_module_probe.ko"] = module
+    else:
+        # Failed gates must retain the actual evidence without publishing it
+        # under the successful experimental-output names.
+        if result["kernel_elf_present"]:
+            files["diagnostic-vmlinux"] = kernel
+        if result["probe_elf_present"]:
+            files["diagnostic-module-probe.ko"] = module
     inventory = {}
     for name, source in files.items():
         if not source.is_file() or source.is_symlink():
@@ -78,16 +93,19 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         destination = output / name
         if source.resolve() != destination.resolve():
             shutil.copyfile(source, destination)
-        digest = hashlib.sha256()
-        with destination.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        inventory[name] = {"size": destination.stat().st_size, "sha256": digest.hexdigest()}
+        inventory[name] = {"size": destination.stat().st_size, "sha256": file_sha256(destination)}
     result["inventory"] = inventory
     if profile == "module-probe" and result["compilation"] == "passed":
         if inventory["experimental-vmlinux"]["sha256"] != audit.get("kernel_sha256"):
             result["compilation"] = "failed"
             result["module_relocation_link_audit"] = "kernel-hash-mismatch"
+            for name, diagnostic in (("experimental-vmlinux", "diagnostic-vmlinux"),
+                                     ("kernarium_module_probe.ko", "diagnostic-module-probe.ko")):
+                destination = output / diagnostic
+                if destination.exists():
+                    raise ValueError(f"refusing to overwrite diagnostic evidence: {diagnostic}")
+                (output / name).rename(destination)
+                inventory[diagnostic] = inventory.pop(name)
     (output / "build-report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))
     if outcome == "success" and result["compilation"] != "passed":

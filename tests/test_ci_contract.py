@@ -91,6 +91,27 @@ class BuildStatus(unittest.TestCase):
                 result = json.loads((output / "build-report.json").read_text())
                 self.assertEqual(result["compilation"], "failed")
                 self.assertEqual(result["module_execution"], "not-run")
+                self.assertIn("diagnostic-vmlinux", result["inventory"])
+                self.assertIn("diagnostic-module-probe.ko", result["inventory"])
+                self.assertFalse((output / "experimental-vmlinux").exists())
+                self.assertFalse((output / "kernarium_module_probe.ko").exists())
+
+    def test_failed_build_keeps_diagnostic_elf_without_claiming_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / "volume/build-android"
+            build.mkdir(parents=True)
+            data = bytearray(64)
+            data[:7] = b"\x7fELF\x02\x01\x01"
+            struct.pack_into("<HH", data, 16, 3, 183)
+            (build / "vmlinux").write_bytes(data)
+            with contextlib.redirect_stdout(io.StringIO()):
+                collect(root / "work", root / "volume", root / "output", "module-probe", "failure")
+            result = json.loads((root / "output/build-report.json").read_text())
+            self.assertEqual(result["compilation"], "failed")
+            self.assertFalse(result["release_eligible"])
+            self.assertEqual((root / "output/diagnostic-vmlinux").read_bytes(), data)
+            self.assertNotIn("experimental-vmlinux", result["inventory"])
 
 
 if __name__ == "__main__":

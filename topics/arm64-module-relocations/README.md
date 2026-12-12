@@ -36,3 +36,5 @@ excluding its missing `apply_relocate_add`. The reference inventory is a
 regression check, not a claim that every host import or module memory mapping
 has been validated at runtime. Full module loading, executable memory, cache
 publication, unloading and official KernelSU integration remain separate tests.
+UML's dynamic linker script localizes internal symbols, so a non-weak local
+function in the complete `.symtab` is valid; a dynamic export is not required.

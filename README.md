@@ -23,6 +23,8 @@ CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖
 
 `build-report.json` 分别记录编译结果和未运行的验证项目。失败的构建保留诊断工件，
 不会通过 `continue-on-error` 或空文件伪装成成功。工件不会发布为正式 release。
+若编译已产生 ELF 但后续校验失败，以 `diagnostic-*` 名称保留原始二进制用于排错，
+不会将它们标记为通过校验的实验产物。
 
 ## App 集成
 
