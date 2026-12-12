@@ -99,6 +99,7 @@ jobs:
         timeout-minutes: 20
         run: xcodebuild -downloadComponent MetalToolchain
       - name: Restore verified dependency outputs
+        id: dependency_cache
         uses: actions/cache@v4
         with:
           path: |
@@ -111,6 +112,14 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh dependencies 2>&1 | tee "$OUTPUT_ROOT/dependencies.log"
+      - name: Preserve successful dependency builds before testing the application
+        if: steps.dependency_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK_ROOT }}/kernarium/.build/dependencies
+            ${{ env.WORK_ROOT }}/kernarium/.build/dependency-cache
+          key: ${{ steps.dependency_cache.outputs.cache-primary-key }}
       - name: Download and verify pinned Android release and AOT
         id: assets
         timeout-minutes: 35
