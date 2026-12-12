@@ -4,3 +4,8 @@
 # Unified-diff context prefixes are data; validate whitespace after applying.
 *.patch text eol=lf -whitespace
 *.yml text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cpp text eol=lf
+*.json text eol=lf
+CMakeLists.txt text eol=lf

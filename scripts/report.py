@@ -39,12 +39,20 @@ def status(profile: str, outcome: str, kernel: bool, probe: bool) -> dict:
     }
 
 
-def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str) -> None:
+def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
+            relocation_tests: str = "skipped") -> None:
     output.mkdir(parents=True, exist_ok=True)
     build = volume / "build-android"
     kernel = build / "vmlinux"
     module = build / "module-probe" / "kernarium_module_probe.ko"
     result = status(profile, outcome, elf_identity(kernel, 3), elf_identity(module, 1))
+    result["module_relocation_algorithm_tests"] = relocation_tests
+    audit_path = output / "module-link-audit.json"
+    audit = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else {}
+    result["module_relocation_link_audit"] = audit.get("status", "not-run")
+    if profile == "module-probe" and outcome == "success":
+        if audit.get("status") != "passed" or relocation_tests != "success":
+            result["compilation"] = "failed"
     result["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     result["sources"] = load_pins(ROOT / "sources.lock.json")
     stage = output / "stage.txt"
@@ -55,6 +63,9 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str) 
         "System.map": build / "System.map",
         "Module.symvers": build / "Module.symvers",
         "source-receipt.json": work / "source-receipt.json",
+        "module-link-audit.json": audit_path,
+        "generated-kernel-series.patch": output / "generated-kernel-series.patch",
+        "relocation-tests.log": output / "relocation-tests.log",
     }
     if result["compilation"] == "passed":
         files["experimental-vmlinux"] = kernel
@@ -65,13 +76,18 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str) 
         if not source.is_file() or source.is_symlink():
             continue
         destination = output / name
-        shutil.copyfile(source, destination)
+        if source.resolve() != destination.resolve():
+            shutil.copyfile(source, destination)
         digest = hashlib.sha256()
         with destination.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         inventory[name] = {"size": destination.stat().st_size, "sha256": digest.hexdigest()}
     result["inventory"] = inventory
+    if profile == "module-probe" and result["compilation"] == "passed":
+        if inventory["experimental-vmlinux"]["sha256"] != audit.get("kernel_sha256"):
+            result["compilation"] = "failed"
+            result["module_relocation_link_audit"] = "kernel-hash-mismatch"
     (output / "build-report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))
     if outcome == "success" and result["compilation"] != "passed":
@@ -85,5 +101,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", choices=("baseline", "module-probe"), required=True)
     parser.add_argument("--outcome", choices=("success", "failure", "cancelled", "skipped"), required=True)
+    parser.add_argument("--relocation-tests", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
     args = parser.parse_args()
-    collect(args.work, args.volume, args.output, args.profile, args.outcome)
+    collect(args.work, args.volume, args.output, args.profile, args.outcome, args.relocation_tests)

@@ -10,6 +10,7 @@
 
 - `baseline`：构建未开启模块的 Android 内核，验证 Apple 工具链和原始源码回放。
 - `module-probe`：构建开启模块的实验内核和独立 `.ko` 自测模块，暴露架构、链接和模块 ABI 问题。
+  该 profile 还将受限的 AArch64 RELA 后端作为 Linux topic 接入，并运行算法单测及链接检查。
 
 当前这两个 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
 官方 KernelSU 的 UML 系统调用、寄存器和 hook，并验证 iOS 上的可执行模块内存。
@@ -35,11 +36,21 @@ CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖
 ```sh
 python3 -m unittest discover -s tests -v
 bash -n scripts/build-darwin.sh
+cmake -S tests/relocation -B out/relocation-tests
+cmake --build out/relocation-tests
+ctest --test-dir out/relocation-tests --output-on-failure
 ```
 
 `scripts/prepare_sources.py` 拉取固定 Git 提交并校验应用本仓库的构建补丁。
 Linux 完整源码仅由 Kernarium 的准备入口在大小写敏感文件系统上回放。
 `patches/kernarium-module-probe.patch` 是第一方构建工具和自测模块的 diff，
 不是手改的 Linux generated patch series。
+
+模块后端的 [topic 源码](topics/arm64-module-relocations/README.md) 在 macOS runner 上
+创建真实 Git topic，再调用 Kernarium 的 `rebase-patches.sh` 刷新共享系列与 x86
+userspace overlay，并通过 `verify-replay.sh --skip-build` 验证生成结果。内核仍只由
+Kernarium 的 `build/build-kernel.sh` 构建；独立 CMake 工程仅用于算法单测。
+超出 CALL26/JUMP26 范围的调用会拒绝加载，当前没有 PLT、MOVW 或 livepatch 支持。
+因此即使后端单测和内核编译都通过，也不能当作 `.ko` 已运行或 KernelSU 已接入。
 
 本仓库代码按 GPL-2.0-or-later 授权；第三方源码保留各自原有许可证。

@@ -46,6 +46,17 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
         mock.write_text("""uname() {
     case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) return 2 ;; esac
 }
+python3() {
+    case "$1" in
+    */apply_module_topic.py)
+        echo topic >> "$TRACE"
+        if [ "${FAIL_TOPIC:-0}" = 1 ]; then return 24; fi ;;
+    */check_module_backend.py)
+        echo audit >> "$TRACE"
+        if [ "${FAIL_AUDIT:-0}" = 1 ]; then return 25; fi ;;
+    *) return 99 ;;
+    esac
+}
 """, encoding="utf-8", newline="\n")
         self.env = dict(os.environ, WORK_ROOT=shell_path(self.work),
                         KERNEL_VOLUME=shell_path(self.volume),
@@ -74,8 +85,8 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
         config = self.kernarium / "kernel/mainline-6.18/source-location.conf"
         self.assertEqual(config.read_text(encoding="utf-8"),
                          "UML_KERNEL_SOURCE_DIR=" + shell_path(self.volume) + "/linux\n")
-        self.assertEqual(self.calls(), ["source ", "source --verify --no-fetch"])
-        self.assertEqual(self.stage(), "kernel-source-replay")
+        self.assertEqual(self.calls(), ["source ", "source --verify --no-fetch", "topic"])
+        self.assertEqual(self.stage(), "module-relocation-topic")
 
     def test_host_phase_does_not_replay_or_compile_kernel(self):
         result = self.run_wrapper(phase="host-tools")
@@ -87,15 +98,35 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
     def test_module_profile_passes_explicit_probe_flag(self):
         result = self.run_wrapper(phase="kernel")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.calls()), 2)
         self.assertIn("--product android --slice arm64", self.calls()[0])
         self.assertTrue(self.calls()[0].endswith("--jobs 3 --module-probe"))
+        self.assertEqual(self.calls()[1], "audit")
         self.assertEqual(self.stage(), "compile-complete")
 
     def test_baseline_does_not_enable_module_probe(self):
         result = self.run_wrapper(profile="baseline", phase="kernel")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("--module-probe", self.calls()[0])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_baseline_source_does_not_apply_topic(self):
+        result = self.run_wrapper(profile="baseline", phase="source")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["source ", "source --verify --no-fetch"])
+
+    def test_topic_failure_does_not_build_kernel(self):
+        self.env["FAIL_TOPIC"] = "1"
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 24, result.stderr)
+        self.assertEqual(self.stage(), "module-relocation-topic")
+        self.assertFalse(any(call.startswith("kernel ") for call in self.calls()))
+
+    def test_audit_failure_cannot_reach_compile_complete(self):
+        self.env["FAIL_AUDIT"] = "1"
+        result = self.run_wrapper(phase="kernel")
+        self.assertEqual(result.returncode, 25, result.stderr)
+        self.assertEqual(self.stage(), "module-relocation-link-audit")
 
     def test_failed_producer_cannot_reach_compile_complete(self):
         self.env["FAIL_KERNEL"] = "1"
@@ -107,7 +138,7 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
         result = self.run_wrapper()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line.split()[0] for line in self.calls()],
-                         ["deps", "deps", "host", "source", "source", "kernel"])
+                         ["deps", "deps", "host", "source", "source", "topic", "kernel", "audit"])
         self.assertEqual(self.stage(), "compile-complete")
 
     def test_unknown_phase_is_rejected_before_side_effects(self):

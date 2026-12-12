@@ -37,6 +37,13 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s tests -v
           bash -n scripts/build-darwin.sh
+      - name: Test the actual relocation backend with sanitizers (not a UML kernel)
+        timeout-minutes: 5
+        run: |
+          cmake -S tests/relocation -B "$RUNNER_TEMP/relocation-tests" -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DRELOCATION_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/relocation-tests" --parallel 3
+          ctest --test-dir "$RUNNER_TEMP/relocation-tests" --output-on-failure --verbose
       - name: Fetch pinned sources and verify build patch
         run: python3 scripts/prepare_sources.py --work "$RUNNER_TEMP/sources"
       - name: Test config composition
@@ -103,6 +110,20 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-darwin.sh "$PROFILE" source 2>&1 | tee -a "$OUTPUT_ROOT/build.log"
+      - name: Test the replayed relocation source on Darwin arm64
+        id: relocation_tests
+        if: inputs.profile == 'module-probe'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tests/relocation -B "$RUNNER_TEMP/relocation-tests" -G Ninja \
+            -DRELOCATION_SOURCE_ROOT="$KERNEL_VOLUME/linux" \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" -DRELOCATION_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/relocation-tests" --parallel 3
+          ctest --test-dir "$RUNNER_TEMP/relocation-tests" --output-on-failure --verbose \
+            2>&1 | tee "$OUTPUT_ROOT/relocation-tests.log"
       - name: Compile actual Darwin Android kernel and selected probe
         id: build
         timeout-minutes: 80
@@ -115,9 +136,11 @@ jobs:
         shell: bash
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
+          RELOCATION_TEST_OUTCOME: ${{ steps.relocation_tests.outcome }}
         run: |
           python3 scripts/report.py --work "$WORK_ROOT" --volume "$KERNEL_VOLUME" \
-            --output "$OUTPUT_ROOT" --profile "$PROFILE" --outcome "${BUILD_OUTCOME:-skipped}"
+            --output "$OUTPUT_ROOT" --profile "$PROFILE" --outcome "${BUILD_OUTCOME:-skipped}" \
+            --relocation-tests "${RELOCATION_TEST_OUTCOME:-skipped}"
       - name: Upload diagnostic or experimental build artifacts
         if: always()
         uses: actions/upload-artifact@v4

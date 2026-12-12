@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fetch exact reviewed sources and apply only the local build-tool patch."""
+"""Fetch exact sources, apply the build patch, and record the optional Linux topic."""
 from __future__ import annotations
 
 import argparse
@@ -40,6 +40,13 @@ def git(path: Path, *args: str, capture: bool = False) -> str:
     return (result.stdout or "").strip()
 
 
+def topic_inputs() -> dict[str, str]:
+    paths = [ROOT / "scripts/apply_module_topic.py"]
+    paths.extend(sorted((ROOT / "topics/arm64-module-relocations").rglob("*")))
+    return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in paths if path.is_file() and not path.is_symlink()}
+
+
 def prepare(work: Path) -> None:
     pins = load_pins(ROOT / "sources.lock.json")
     work.mkdir(parents=True, exist_ok=True)
@@ -58,7 +65,8 @@ def prepare(work: Path) -> None:
     git(work / "kernarium", "apply", "--check", str(patch))
     git(work / "kernarium", "apply", str(patch))
     git(work / "kernarium", "diff", "--check")
-    receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest()}
+    receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
+               "module_relocation_topic": {"applied": False, "inputs": topic_inputs()}}
     (work / "source-receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
     )

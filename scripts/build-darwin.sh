@@ -14,6 +14,7 @@ case "$PHASE" in all|host-tools|source|kernel) ;; *) echo "unsupported phase: $P
     exit 2
 }
 mkdir -p "$OUTPUT_ROOT"
+SCRIPT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 stage() { printf '%s\n' "$1" | tee "$OUTPUT_ROOT/stage.txt"; }
 cd "$WORK_ROOT/kernarium"
 
@@ -34,6 +35,11 @@ if [ "$PHASE" = all ] || [ "$PHASE" = source ]; then
         > kernel/mainline-6.18/source-location.conf
     bash kernel/mainline-6.18/scripts/prepare-source.sh
     bash kernel/mainline-6.18/scripts/prepare-source.sh --verify --no-fetch
+    if [ "$PROFILE" = module-probe ]; then
+        stage module-relocation-topic
+        python3 "$SCRIPT_ROOT/apply_module_topic.py" --work "$WORK_ROOT" \
+            --source "$KERNEL_VOLUME/linux" --output "$OUTPUT_ROOT"
+    fi
 fi
 
 if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
@@ -41,6 +47,13 @@ if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
     arguments=(--product android --slice arm64 --build "$KERNEL_VOLUME/build-android" --jobs 3)
     if [ "$PROFILE" = module-probe ]; then arguments+=(--module-probe); fi
     bash kernel/mainline-6.18/build/build-kernel.sh "${arguments[@]}"
+
+    if [ "$PROFILE" = module-probe ]; then
+        stage module-relocation-link-audit
+        python3 "$SCRIPT_ROOT/check_module_backend.py" \
+            --kernel "$KERNEL_VOLUME/build-android/vmlinux" \
+            --output "$OUTPUT_ROOT/module-link-audit.json"
+    fi
 
     stage compile-complete
     printf '%s\n' 'KernelSU port, module execution, runtime framework and IPA are NOT verified.'

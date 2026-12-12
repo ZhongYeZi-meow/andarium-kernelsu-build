@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import json
+import contextlib
+import hashlib
+import io
 from pathlib import Path
 import struct
 import sys
@@ -8,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from prepare_sources import ROOT, load_pins
-from report import elf_identity, status
+from report import collect, elf_identity, status
 
 
 class SourcePins(unittest.TestCase):
@@ -63,6 +66,31 @@ class BuildStatus(unittest.TestCase):
             self.assertFalse(elf_identity(path, 1))
             path.write_bytes(data[:20])
             self.assertFalse(elf_identity(path, 1))
+
+    def test_report_requires_algorithm_and_link_evidence(self):
+        for tests, audit_status, digest in (("skipped", "passed", "match"),
+                                           ("success", "failed", "match"),
+                                           ("success", "passed", "different")):
+            with self.subTest(tests=tests, audit=audit_status, digest=digest), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                build = root / "volume/build-android"
+                (build / "module-probe").mkdir(parents=True)
+                data = bytearray(64)
+                data[:7] = b"\x7fELF\x02\x01\x01"
+                struct.pack_into("<HH", data, 16, 3, 183)
+                (build / "vmlinux").write_bytes(data)
+                kernel_hash = hashlib.sha256(data).hexdigest()
+                struct.pack_into("<H", data, 16, 1)
+                (build / "module-probe/kernarium_module_probe.ko").write_bytes(data)
+                output = root / "output"
+                output.mkdir()
+                (output / "module-link-audit.json").write_text(json.dumps({
+                    "status": audit_status, "kernel_sha256": kernel_hash if digest == "match" else digest}))
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                    collect(root / "work", root / "volume", output, "module-probe", "success", tests)
+                result = json.loads((output / "build-report.json").read_text())
+                self.assertEqual(result["compilation"], "failed")
+                self.assertEqual(result["module_execution"], "not-run")
 
 
 if __name__ == "__main__":

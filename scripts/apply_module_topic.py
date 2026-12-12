@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Commit the reviewed Linux topic and use Kernarium's canonical regenerators."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from prepare_sources import ROOT, topic_inputs
+
+COMMON = "codex/linux-6.18-common"
+ARM64 = "codex/linux-6.18-darwin"
+X86 = "codex/linux-6.18-darwin-x86_64"
+PAYLOAD = ROOT / "topics/arm64-module-relocations"
+FILES = ("arch/arm64/um/module.c", "arch/arm64/um/module-reloc.h")
+GENERATED = (
+    "kernel/common/patches",
+    "kernel/mainline-6.18/patches",
+    "kernel/mainline-6.18/slices/x86_64/patches",
+)
+
+
+def run(cwd: Path, *args: str, timeout: int = 600, capture: bool = False) -> str:
+    result = subprocess.run(args, cwd=cwd, check=True, timeout=timeout,
+                            stdin=subprocess.DEVNULL, text=True,
+                            stdout=subprocess.PIPE if capture else None)
+    return (result.stdout or "").strip()
+
+
+def git(cwd: Path, *args: str, capture: bool = False) -> str:
+    return run(cwd, "git", *args, capture=capture)
+
+
+def materialize_topic(source: Path) -> None:
+    makefile = source / "arch/arm64/um/Makefile"
+    text = makefile.read_text(encoding="utf-8")
+    anchor = "include $(srctree)/arch/um/scripts/Makefile.rules\n"
+    if text.count(anchor) != 1 or "obj-$(CONFIG_MODULES) += module.o" in text:
+        raise ValueError("unreviewed arm64 UML Kbuild context")
+    for name in FILES:
+        if (source / name).exists() or (source / name).is_symlink():
+            raise ValueError(f"refusing to replace Linux source: {name}")
+    # Validate everything before touching the editable Linux topic source.
+    contents = {name: (PAYLOAD / name).read_bytes() for name in FILES}
+    for name, content in contents.items():
+        (source / name).write_bytes(content)
+    makefile.write_text(text.replace(anchor, "obj-$(CONFIG_MODULES) += module.o\n\n" + anchor),
+                        encoding="utf-8", newline="\n")
+
+
+def apply(work: Path, source: Path, output: Path) -> None:
+    if sys.platform != "darwin":
+        raise ValueError("Linux topics are replayed only on the case-sensitive macOS runner")
+    kernarium = work / "kernarium"
+    receipt_path = work / "source-receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    topic = receipt["module_relocation_topic"]
+    if topic["applied"] or topic["inputs"] != topic_inputs():
+        raise ValueError("topic already applied or its reviewed inputs changed")
+    prepare = "kernel/mainline-6.18/scripts/prepare-source.sh"
+    regenerate = "kernel/mainline-6.18/scripts/rebase-patches.sh"
+    # Canonical preparation checks the source's provenance and filesystem.
+    run(kernarium, "bash", prepare, "--verify", "--no-fetch")
+    run(kernarium, "bash", prepare, "--slice", "x86_64", "--no-fetch", timeout=900)
+    run(kernarium, "bash", prepare, "--slice", "x86_64", "--verify", "--no-fetch")
+    if git(source, "status", "--porcelain", "--untracked-files=all", capture=True):
+        raise ValueError("refusing to edit a dirty Linux replay")
+    old_common = git(source, "rev-parse", COMMON, capture=True)
+    git(source, "checkout", "--quiet", COMMON)
+    materialize_topic(source)
+    git(source, "add", "--", *FILES, "arch/arm64/um/Makefile")
+    git(source, "diff", "--cached", "--check")
+    # Inherit the runner's already-configured Git identity; never override it.
+    git(source, "commit", "-m", "arm64/um: apply bounded RELA relocations to unpublished modules",
+        "-m", "Implement probe-relevant data and instruction relocations with bounds and range checks. "
+        "Reject unsupported operations, far branches requiring PLTs, and published text. "
+        "Keep the relocation ABI independent of the userspace slice.")
+    topic_commit = git(source, "rev-parse", "HEAD", capture=True)
+    git(source, "rebase", "--onto", topic_commit, old_common, ARM64)
+    # These are the only writers of generated patches, series and final trees.
+    run(kernarium, "bash", regenerate)
+    run(kernarium, "bash", regenerate, "--slice", "x86_64", timeout=900)
+    run(kernarium, "bash", prepare, "--slice", "x86_64", "--verify", "--no-fetch")
+    run(kernarium, "bash", prepare, "--slice", "arm64", "--no-fetch")
+    run(kernarium, "bash", prepare, "--verify", "--no-fetch")
+
+    output.mkdir(parents=True, exist_ok=True)
+    # Include newly generated topics in a portable delivery diff, without
+    # staging or committing the first-party repository's existing changes.
+    new_files = git(kernarium, "ls-files", "--others", "--exclude-standard", "--",
+                    *GENERATED, capture=True).splitlines()
+    if new_files:
+        git(kernarium, "add", "--intent-to-add", "--", *new_files)
+    git(kernarium, "diff", "--check")
+    diff = subprocess.run(["git", "diff", "--binary", "--", *GENERATED], cwd=kernarium,
+                           check=True, timeout=120, stdout=subprocess.PIPE,
+                           stdin=subprocess.DEVNULL).stdout
+    if not diff:
+        raise ValueError("canonical regeneration produced no deliverable")
+    (output / "generated-kernel-series.patch").write_bytes(diff)
+    generated = {}
+    changed = git(kernarium, "diff", "--name-only", "--", *GENERATED, capture=True).splitlines()
+    for relative in changed:
+        path = kernarium / relative
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"unexpected generated deletion or symlink: {relative}")
+        generated[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    topic.update({
+        "applied": True,
+        "topic_commit": topic_commit,
+        "arm64_tree": git(source, "rev-parse", ARM64 + "^{tree}", capture=True),
+        "x86_64_tree": git(source, "rev-parse", X86 + "^{tree}", capture=True),
+        "generated_files_sha256": generated,
+        "generated_diff_sha256": hashlib.sha256(diff).hexdigest(),
+        "managed_branch_verification": "passed",
+        "fresh_replay_verification": "pending",
+    })
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    # Also prove the generated series can be replayed from the pinned base,
+    # not merely that the edited managed checkout has the expected tree.
+    run(kernarium, "bash", "kernel/mainline-6.18/scripts/verify-replay.sh",
+        "--work-root", str(source.parent / "verify-module-topic"), "--skip-build", timeout=1500)
+    topic["fresh_replay_verification"] = "passed"
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(topic, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    apply(args.work.resolve(), args.source.resolve(), args.output.resolve())
