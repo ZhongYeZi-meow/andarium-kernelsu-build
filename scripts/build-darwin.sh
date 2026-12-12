@@ -25,7 +25,8 @@ stage host-tools-build
 UML_KERNEL_HOST_TOOLS_JOBS=3 bash dependencies/build-kernel-host-tools.sh
 
 stage kernel-source-replay
-printf "UML_KERNEL_SOURCE_DIR='%s/linux'\n" "$KERNEL_VOLUME" \
+# source-location.conf is parsed as data, not sourced as shell code.
+printf 'UML_KERNEL_SOURCE_DIR=%s/linux\n' "$KERNEL_VOLUME" \
     > kernel/mainline-6.18/source-location.conf
 bash kernel/mainline-6.18/scripts/prepare-source.sh
 bash kernel/mainline-6.18/scripts/prepare-source.sh --verify --no-fetch
