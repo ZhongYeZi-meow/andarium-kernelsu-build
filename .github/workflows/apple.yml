@@ -9,13 +9,18 @@ on:
         description: Successful builtin kernel workflow run (waits if still running)
         required: true
         type: string
+      platform:
+        description: Apple build to execute
+        type: choice
+        options: [both, ios, ios-simulator]
+        default: both
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: experimental-apple-${{ inputs.kernel_run }}
+  group: experimental-apple-${{ inputs.kernel_run }}-${{ inputs.platform }}
   cancel-in-progress: false
 
 jobs:
@@ -40,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ios, ios-simulator]
+        platform: ${{ fromJSON(inputs.platform == 'both' && '["ios", "ios-simulator"]' || format('["{0}"]', inputs.platform)) }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
