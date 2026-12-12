@@ -89,6 +89,9 @@ def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False)
         apple_patch = ROOT / "patches/kernarium-apple-build.patch"
         git(work / "kernarium", "apply", "--check", str(apple_patch))
         git(work / "kernarium", "apply", str(apple_patch))
+        runtime_patch = ROOT / "patches/kernarium-apple-runtime.patch"
+        git(work / "kernarium", "apply", "--check", str(runtime_patch))
+        git(work / "kernarium", "apply", str(runtime_patch))
     git(work / "kernarium", "diff", "--check")
     receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
                "module_relocation_topic": {"applied": False, "inputs": topic_inputs()},
@@ -99,6 +102,7 @@ def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False)
         receipt["kernelsu_history"] = history
     if apple_build:
         receipt["apple_build_patch_sha256"] = hashlib.sha256(apple_patch.read_bytes()).hexdigest()
+        receipt["apple_runtime_patch_sha256"] = hashlib.sha256(runtime_patch.read_bytes()).hexdigest()
     (work / "source-receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
     )

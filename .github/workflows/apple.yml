@@ -78,6 +78,11 @@ jobs:
       - name: Prepare pinned application sources
         timeout-minutes: 15
         run: python3 scripts/prepare_sources.py --work "$WORK_ROOT" --apple-build
+      - name: Check host and Kbuild source ownership
+        timeout-minutes: 5
+        run: |
+          cmake -DSOURCE_ROOT="$WORK_ROOT/kernarium" \
+            -P "$WORK_ROOT/kernarium/scripts/audit-source-tree.cmake"
       - name: Validate Xcode can read the application project
         timeout-minutes: 5
         run: |

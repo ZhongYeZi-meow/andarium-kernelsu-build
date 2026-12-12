@@ -1,0 +1,36 @@
+diff --git a/scripts/audit-source-tree.cmake b/scripts/audit-source-tree.cmake
+index 3d9efff..d922c39 100644
+--- a/scripts/audit-source-tree.cmake
++++ b/scripts/audit-source-tree.cmake
+@@ -314,11 +314,12 @@ foreach(FIRST_PARTY_SCOPE IN ITEMS
+ endforeach()
+ list(REMOVE_DUPLICATES C_SOURCES)
+ set(ALLOWED_C_SOURCES
+-    "${SOURCE_ROOT}/tests/consumer/apple/main.c")
++    "${SOURCE_ROOT}/tests/consumer/apple/main.c"
++    "${SOURCE_ROOT}/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c")
+ foreach(PATH IN LISTS C_SOURCES)
+     if(PATH IN_LIST ALLOWED_C_SOURCES)
+-        # The installed-package acceptance is a genuine C consumer and is
+-        # not compiled into the host project.
++        # The installed-package acceptance is a genuine C consumer. The
++        # external kernel probe is owned by Kbuild. Neither is host code.
+         continue()
+     endif()
+     list(APPEND VIOLATIONS "${PATH}: project C source is not allowed")
+diff --git a/tests/tooling/cmake/test_source_tree_audit.cmake b/tests/tooling/cmake/test_source_tree_audit.cmake
+index cc0a5e2..5328fc9 100644
+--- a/tests/tooling/cmake/test_source_tree_audit.cmake
++++ b/tests/tooling/cmake/test_source_tree_audit.cmake
+@@ -169,6 +169,11 @@ list(APPEND REJECTED
+     "andarium_stray\\.c: project C source is not allowed"
+     "guesthost_stray\\.c: project C source is not allowed")
+ list(APPEND ACCEPTED "vendored_stray\\.c: project C source")
++uml_write_audit_fixture(kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
++    "int fixture;")
++uml_write_audit_fixture(kernel/mainline-6.18/modules/probe/stray_host.c "int fixture;")
++list(APPEND ACCEPTED "kernarium_module_probe\\.c: project C source")
++list(APPEND REJECTED "stray_host\\.c: project C source is not allowed")
+ 
+ uml_write_audit_fixture(darwin/cpu/fixture/cpu_layer.cpp
+     "#include \"runtime/fixture.hpp\"")
