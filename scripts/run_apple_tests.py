@@ -8,8 +8,8 @@ from pathlib import Path
 import subprocess
 
 
-def run(*args, timeout=180, **kw):
-    return subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL, **kw)
+def run(*args, timeout=180, check=True, **kw):
+    return subprocess.run(args, check=check, timeout=timeout, stdin=subprocess.DEVNULL, **kw)
 
 
 def test(work, output):
@@ -27,25 +27,30 @@ def test(work, output):
         env = dict(os.environ, TEST_RUNNER_ANDARIUM_GUEST_INSTANCE="kernelsu-ci",
                    TEST_RUNNER_KERNARIUM_AUDIO_OUTPUT="null", TEST_RUNNER_ANDARIUM_HAPTICS="0",
                    TEST_RUNNER_KERNARIUM_GUEST_MEMORY_MIB="2048", TEST_RUNNER_KERNARIUM_VCPU_COUNT="2")
-        run("xcodebuild", "test-without-building", "-project", "Andarium/Andarium.xcodeproj",
+        execution = run("xcodebuild", "test-without-building", "-project", "Andarium/Andarium.xcodeproj",
             "-scheme", "Andarium", "-configuration", "Debug", "-derivedDataPath", str(work / "derived-simulator"),
             "-destination", "platform=iOS Simulator,id=" + udid, "-resultBundlePath", str(result),
             "-only-testing:AndariumTests/KernelSUGuestTests", "-parallel-testing-enabled", "NO",
-            "-maximum-test-execution-time-allowance", "1500", "CODE_SIGNING_ALLOWED=NO",
-            timeout=1800, cwd=work / "kernarium", env=env)
+            "-maximum-test-execution-time-allowance", "1500", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
+            timeout=1800, check=False, cwd=work / "kernarium", env=env)
         summary = json.loads(subprocess.check_output(
             ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
         (output / "xctest-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        execution.check_returncode()
         if summary.get("passedTests", 0) < 1 or summary.get("failedTests", 0) != 0 or summary.get("skippedTests", 0) != 0:
             raise ValueError("no completed Android boot test in xcresult")
-        run("xcrun", "simctl", "io", udid, "screenshot", str(output / "simulator.png"))
         (output / "runtime-test.json").write_text(json.dumps({
             "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
             "guest_config_and_selinux": "passed", "kernelsu_manager_authorization": "not-run",
             "device_ipa_execution": "not-run", "result_bundle": result.name}, indent=2) + "\n")
     finally:
-        subprocess.run(["xcrun", "simctl", "shutdown", udid], timeout=60, check=False)
-        subprocess.run(["xcrun", "simctl", "delete", udid], timeout=60, check=False)
+        # Preserve the failed launch as well as a passing run before deleting it.
+        for arguments in (("io", udid, "screenshot", str(output / "simulator.png")),
+                          ("shutdown", udid), ("delete", udid)):
+            try:
+                run("xcrun", "simctl", *arguments, timeout=60, check=False)
+            except subprocess.TimeoutExpired as error:
+                print(f"Simulator cleanup timed out: {error}", flush=True)
 
 
 if __name__ == "__main__":

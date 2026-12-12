@@ -44,13 +44,19 @@ app)
     derived="$WORK_ROOT/derived-$sdk"
     arguments=(-project Andarium/Andarium.xcodeproj -scheme Andarium -configuration Debug
         -destination "$destination" -derivedDataPath "$derived" -parallelizeTargets -jobs 3
-        CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'EXCLUDED_ARCHS=x86_64'
+        'EXCLUDED_ARCHS=x86_64'
         "CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER")
     if [ "$sdk" = simulator ]; then
+        # Keychain needs the Simulator app's signing entitlements for ADB's key.
+        # Xcode's local ad hoc identity requires no developer certificate.
+        arguments+=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-)
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/
         xcodebuild "${arguments[@]}" build-for-testing
         app="$derived/Build/Products/Debug-iphonesimulator/Andarium.app"
+        codesign --verify --deep --strict "$app"
+        codesign -d --entitlements - "$app" > "$OUTPUT_ROOT/simulator-entitlements.plist"
     else
+        arguments+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
         xcodebuild "${arguments[@]}" build
         app="$derived/Build/Products/Debug-iphoneos/Andarium.app"
     fi
