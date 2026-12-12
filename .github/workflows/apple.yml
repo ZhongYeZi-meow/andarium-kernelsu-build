@@ -67,12 +67,17 @@ jobs:
           { sw_vers; xcodebuild -version; xcodebuild -showsdks; xcrun simctl list runtimes; df -h; } \
             > "$OUTPUT_ROOT/apple-toolchain.txt"
           test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
-          xcrun --find xcprojformatter
+          test "$(xcodebuild -version | awk '/^Xcode / {print $2}' | cut -d. -f1)" -ge 27
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Prepare pinned application sources
         timeout-minutes: 15
         run: python3 scripts/prepare_sources.py --work "$WORK_ROOT"
+      - name: Validate Xcode can read the application project
+        timeout-minutes: 5
+        run: |
+          xcodebuild -list -json -project "$WORK_ROOT/kernarium/Andarium/Andarium.xcodeproj" \
+            > "$OUTPUT_ROOT/xcode-project.json"
       - name: Install build tools
         timeout-minutes: 20
         run: |
