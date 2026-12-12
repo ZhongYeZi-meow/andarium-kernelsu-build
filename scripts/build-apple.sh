@@ -27,7 +27,8 @@ dependencies)
 runtime)
     bundle=$(cat "$WORK_ROOT/kernel-bundle-path.txt")
     preset="kernarium-ios-$sdk-android"
-    cmake --preset "$preset" -DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$bundle"
+    cmake --preset "$preset" -DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$bundle" \
+        -DPython3_EXECUTABLE="$(command -v python3)"
     cmake --build --preset "$preset" --parallel 3
     bash Kernarium/scripts/package-ios-frameworks.sh --sdk "$sdk" --runtimes android
     framework=".build/kernarium-xcframeworks/KRuntime_Android_6_18_4K.xcframework/ios-arm64"

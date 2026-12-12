@@ -87,8 +87,12 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          brew install cmake ninja make autoconf automake libtool pkgconf gettext gperf groff bison flex gnu-sed coreutils
-          python3 -m pip install 'meson==1.9.1' mako packaging pyyaml
+          brew install cmake ninja make autoconf automake libtool pkgconf gettext gperf groff bison flex gnu-sed coreutils python@3.13 xz
+          # The official Android release uses the AArch64 XZ filter. setup-python's
+          # older liblzma cannot decode it; use the current Homebrew library.
+          "$(brew --prefix python@3.13)/bin/python3.13" -m venv "$WORK_ROOT/tools-venv"
+          "$WORK_ROOT/tools-venv/bin/python3" -m pip install 'meson==1.9.1' mako packaging pyyaml
+          echo "$WORK_ROOT/tools-venv/bin" >> "$GITHUB_PATH"
           for formula in bison flex gettext; do
             echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
           done
