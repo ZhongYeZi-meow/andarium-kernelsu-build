@@ -30,11 +30,15 @@ add_test(NAME uml-kprobe-state-and-decoder COMMAND kprobe_tests)
 set_tests_properties(uml-kprobe-state-and-decoder PROPERTIES TIMEOUT 45)
 
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(KSU_HOST_SOURCE "${OS}/ksu.c")
+    if(NOT EXISTS "${KSU_HOST_SOURCE}")
+        set(KSU_HOST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../topics/official-kernelsu-uml/arch/um/os-Darwin/ksu.c")
+    endif()
     # Signal/XOL execution uses an unsanitized copy of the very same source.
     # ASan reserves x18 and installs a separate fault/signal runtime.
     add_executable(kprobe_darwin test_darwin.cpp support.cpp
         "${PORT}/kprobes.c" "${PORT}/kprobes-decode.c"
-        "${PORT}/kprobes-trampoline.S" "${OS}/kprobes.c")
+        "${PORT}/kprobes-trampoline.S" "${OS}/kprobes.c" "${KSU_HOST_SOURCE}")
     target_include_directories(kprobe_darwin PRIVATE include "${PORT}" "${SHARED}")
     target_compile_features(kprobe_darwin PRIVATE cxx_std_20)
     target_compile_definitions(kprobe_darwin PRIVATE DARWIN_KPROBE_RUNTIME=1 CONFIG_KPROBES=1)

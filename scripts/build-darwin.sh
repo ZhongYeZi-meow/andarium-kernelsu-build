@@ -6,9 +6,9 @@ set -euo pipefail
 : "${KERNEL_VOLUME:?set KERNEL_VOLUME to a case-sensitive APFS mount}"
 : "${OUTPUT_ROOT:?set OUTPUT_ROOT to the diagnostic output directory}"
 PROFILE=${1:-module-probe}
-case "$PROFILE" in baseline|module-probe|kprobe-probe|kernelsu-compile-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
+case "$PROFILE" in baseline|module-probe|kprobe-probe|kernelsu-compile-probe|kernelsu-builtin-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
 KPROBES=0
-case "$PROFILE" in kprobe-probe|kernelsu-compile-probe) KPROBES=1 ;; esac
+case "$PROFILE" in kprobe-probe|kernelsu-compile-probe|kernelsu-builtin-probe) KPROBES=1 ;; esac
 PHASE=${2:-all}
 case "$PHASE" in all|host-tools|source|kernel|kernelsu) ;; *) echo "unsupported phase: $PHASE" >&2; exit 2 ;; esac
 if [ "$PHASE" = kernelsu ] && [ "$PROFILE" != kernelsu-compile-probe ]; then
@@ -45,6 +45,7 @@ if [ "$PHASE" = all ] || [ "$PHASE" = source ]; then
         stage module-relocation-topic
         arguments=()
         if [ "$KPROBES" = 1 ]; then arguments+=(--kprobes); fi
+        if [ "$PROFILE" = kernelsu-builtin-probe ]; then arguments+=(--kernelsu); fi
         python3 "$SCRIPT_ROOT/apply_module_topic.py" --work "$WORK_ROOT" \
             --source "$KERNEL_VOLUME/linux" --output "$OUTPUT_ROOT" "${arguments[@]}"
     fi
@@ -55,6 +56,7 @@ if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
     arguments=(--product android --slice arm64 --build "$KERNEL_VOLUME/build-android" --jobs 3)
     if [ "$PROFILE" != baseline ]; then arguments+=(--module-probe); fi
     if [ "$KPROBES" = 1 ]; then arguments+=(--kprobe-probe); fi
+    if [ "$PROFILE" = kernelsu-builtin-probe ]; then arguments+=(--kernelsu-builtin-probe); fi
     bash kernel/mainline-6.18/build/build-kernel.sh "${arguments[@]}"
 
     if [ "$PROFILE" != baseline ]; then
@@ -71,6 +73,11 @@ if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
             --kernel "$KERNEL_VOLUME/build-android/vmlinux" \
             --config "$KERNEL_VOLUME/build-android/.config" \
             --output "$OUTPUT_ROOT/kprobe-link-audit.json"
+    fi
+    if [ "$PROFILE" = kernelsu-builtin-probe ]; then
+        stage kernelsu-builtin-link-audit
+        python3 "$SCRIPT_ROOT/check_kernelsu_builtin.py" --work "$WORK_ROOT" \
+            --volume "$KERNEL_VOLUME" --output "$OUTPUT_ROOT"
     fi
 
     if [ "$PROFILE" = kernelsu-compile-probe ]; then

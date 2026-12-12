@@ -12,6 +12,7 @@ on:
           - module-probe
           - kprobe-probe
           - kernelsu-compile-probe
+          - kernelsu-builtin-probe
           - baseline
         default: module-probe
         required: true
@@ -60,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           arguments=(--work "$RUNNER_TEMP/sources")
-          if [ "$PROFILE" = kernelsu-compile-probe ]; then arguments+=(--kernelsu-build); fi
+          if [[ "$PROFILE" = kernelsu-* ]]; then arguments+=(--kernelsu-build); fi
           python3 scripts/prepare_sources.py "${arguments[@]}"
       - name: Test config composition
         run: |
@@ -93,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           arguments=(--work "$WORK_ROOT")
-          if [ "$PROFILE" = kernelsu-compile-probe ]; then arguments+=(--kernelsu-build); fi
+          if [[ "$PROFILE" = kernelsu-* ]]; then arguments+=(--kernelsu-build); fi
           python3 scripts/prepare_sources.py "${arguments[@]}"
       - name: Configure Apple build tools
         shell: bash
@@ -149,7 +150,7 @@ jobs:
             2>&1 | tee "$OUTPUT_ROOT/relocation-tests.log"
       - name: Test replayed kprobes and execute native Darwin BRK and XOL
         id: kprobe_tests
-        if: inputs.profile == 'kprobe-probe' || inputs.profile == 'kernelsu-compile-probe'
+        if: inputs.profile == 'kprobe-probe' || startsWith(inputs.profile, 'kernelsu-')
         timeout-minutes: 5
         shell: bash
         run: |

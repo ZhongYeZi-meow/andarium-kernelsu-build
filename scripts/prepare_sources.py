@@ -89,6 +89,8 @@ def prepare(work: Path, kernelsu_build: bool = False) -> None:
     receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
                "module_relocation_topic": {"applied": False, "inputs": topic_inputs()},
                "kprobe_topic": {"applied": False, "inputs": kprobe_inputs()}}
+    from materialize_kernelsu_topic import inputs as kernelsu_inputs
+    receipt["kernelsu_topic"] = {"applied": False, "inputs": kernelsu_inputs()}
     if history is not None:
         receipt["kernelsu_history"] = history
     (work / "source-receipt.json").write_text(

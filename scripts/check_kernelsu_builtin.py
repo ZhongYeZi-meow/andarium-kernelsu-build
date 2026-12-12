@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Bind builtin official KernelSU evidence to actual objects and linked code."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+
+from check_module_backend import Elf
+
+REQUIRED = ("kernelsu_init", "ksu_supercalls_init", "ksu_handle_execveat_sucompat",
+            "ksu_register_syscall_hook", "ksu_uml_syscall", "ksu_patch_text", "os_ksu_patch",
+            "ksu_preinit_init", "ksu_throne_tracker_init", "ksu_allowlist_init",
+            "escape_with_root_profile", "apply_kernelsu_rules")
+OBJECTS = ("core/init.o", "manager/apk_sign.o", "manager/throne_tracker.o",
+           "policy/allowlist.o", "policy/app_profile.o", "selinux/selinux.o",
+           "supercall/perm.o", "supercall/supercall.o", "runtime/ksud_integration.o",
+           "preinit/preinit.o", "preinit/blob.o", "hook/uml/syscall_hook.o", "hook/uml/patch_memory.o")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def audit(work: Path, volume: Path):
+    source = volume / "linux"
+    build = volume / "build-android"
+    receipt = json.loads((work / "source-receipt.json").read_text())
+    topic = receipt["kernelsu_topic"]
+    require(topic["applied"] and topic["fresh_replay_verification"] == "passed", "unverified KernelSU topic")
+    require(topic["commit"] == receipt["sources"]["kernelsu"]["commit"], "KernelSU pin mismatch")
+    for name, digest in topic["integrated_files_sha256"].items():
+        require(hashlib.sha256((source / "drivers/kernelsu" / name).read_bytes()).hexdigest() == digest,
+                "integrated KernelSU source changed: " + name)
+    config = dict(re.findall(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", (build / ".config").read_text(), re.M))
+    for name in ("KSU", "KPROBES", "KRETPROBES", "EXT4_FS", "SECURITY_SELINUX", "FTRACE_SYSCALLS"):
+        require(config.get("CONFIG_" + name) == "y", "missing builtin config: " + name)
+    for name in ("KSU_DEBUG", "KSU_DISABLE_MANAGER", "KSU_DISABLE_POLICY"):
+        require(config.get("CONFIG_" + name) not in ("y", "m"), "unsafe test config: " + name)
+    kernel = build / "vmlinux"
+    elf = Elf(kernel.read_bytes())
+    symbols = [s for s in elf.symbols() if s["table"] == ".symtab"]
+    definitions = {}
+    for name in REQUIRED:
+        values = [s for s in symbols if s["name"] == name]
+        require(len(values) == 1, "missing or ambiguous KernelSU function: " + name)
+        s = values[0]
+        require(s["binding"] in (0, 1) and s["type"] == 2 and s["size"] > 0
+                and 0 < s["section_index"] < len(elf.sections), "invalid KernelSU function: " + name)
+        sec = elf.sections[s["section_index"]]
+        require(sec["flags"] & 6 == 6 and sec["kind"] != 8 and sec["address"] <= s["value"]
+                and s["value"] + s["size"] <= sec["address"] + sec["size"], "function outside code: " + name)
+        definitions[name] = s
+    init_begin = [s for s in symbols if s["name"] == "__initcall_start"]
+    init_end = [s for s in symbols if s["name"] == "__initcall_end"]
+    require(len(init_begin) == len(init_end) == 1, "missing initcall bounds")
+    begin, end = init_begin[0]["value"], init_end[0]["value"]
+    require(end > begin and (end - begin) % 8 == 0, "unexpected initcall geometry")
+    table_sections = [s for s in elf.sections if s["kind"] != 8
+                      and s["address"] <= begin < end <= s["address"] + s["size"]]
+    require(len(table_sections) == 1, "initcall array is outside allocated data")
+    table_section = table_sections[0]
+    require(table_section["flags"] & 2, "initcall array is not allocated")
+    offset = table_section["offset"] + begin - table_section["address"]
+    initcalls = [word[0] for word in struct.iter_unpack("<Q", elf.bounded(offset, end - begin))]
+    require(definitions["kernelsu_init"]["value"] in initcalls, "KernelSU is linked but not registered as an initcall")
+    objects = {}
+    for name in OBJECTS:
+        data = (build / "drivers/kernelsu" / name).read_bytes()
+        Elf(data, expected_type=1)
+        objects[name] = hashlib.sha256(data).hexdigest()
+    runner = (build / "drivers/kernelsu/preinit/runner.elf").read_bytes()
+    Elf(runner, expected_type=2)
+    return {"schema": 1, "status": "passed", "mode": "official-pinned-with-UML-adaptation-builtin",
+            "source_commit": topic["commit"], "upstream_version": topic["upstream_version"],
+            "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
+            "config_sha256": hashlib.sha256((build / ".config").read_bytes()).hexdigest(),
+            "definitions": definitions, "objects_sha256": objects,
+            "initcall_registered": True,
+            "preinit_runner_sha256": hashlib.sha256(runner).hexdigest(),
+            "runtime_execution": "not-run", "manager_authorization": "not-run", "release_eligible": False}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("work", "volume", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        result = audit(args.work, args.volume)
+    except (OSError, ValueError, KeyError) as error:
+        (args.output / "kernelsu-builtin-audit.json").write_text(json.dumps({"status": "failed", "error": str(error)}, indent=2) + "\n")
+        raise SystemExit(str(error))
+    (args.output / "kernelsu-builtin-audit.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))

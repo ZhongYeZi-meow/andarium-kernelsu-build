@@ -10,6 +10,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+extern "C" int os_ksu_patch(void *, const void *, unsigned long, int);
+
 namespace {
 volatile sig_atomic_t irqs = 1, traps = 0;
 unsigned pre_count, post_count;
@@ -134,6 +136,30 @@ int main()
 	CHECK(waitpid(child, &status, 0) == child);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 70);
 	CHECK(munmap(code, length) == 0);
+
+	// KernelSU patches pointer-sized read-only data and rejects cross-page writes.
+	auto *data = static_cast<unsigned long *>(mmap(nullptr, length, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANON, -1, 0));
+	CHECK(data != MAP_FAILED);
+	data[0] = 11; data[1] = 22;
+	const unsigned long replacement = 33;
+	CHECK(os_ksu_patch(data, &replacement, sizeof(replacement), 0) == 0);
+	CHECK(data[0] == 33 && data[1] == 22);
+	CHECK(mprotect(data, length, PROT_READ) == 0);
+	CHECK(os_ksu_patch(data + 1, &replacement, sizeof(replacement), 0) == 0);
+	CHECK(data[0] == 33 && data[1] == 33);
+	CHECK(os_ksu_patch(reinterpret_cast<char *>(data) + length - 4, &replacement, 8, 0) == -EINVAL);
+	CHECK(os_ksu_patch(data, &replacement, 8, 1) == -EPERM);
+	vm_address_t region = reinterpret_cast<vm_address_t>(data);
+	vm_size_t region_size = 0;
+	vm_region_basic_info_data_64_t info{};
+	mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+	mach_port_t object = MACH_PORT_NULL;
+	CHECK(vm_region_64(mach_task_self(), &region, &region_size, VM_REGION_BASIC_INFO_64,
+		(vm_region_info_t)&info, &count, &object) == KERN_SUCCESS);
+	if (object) mach_port_deallocate(mach_task_self(), object);
+	CHECK(info.protection == VM_PROT_READ);
+	CHECK(munmap(data, length) == 0);
 	std::printf("PASS: %u assertions; %d real Darwin A64 traps; GP writeback, RX text, XOL, nested probes, kretprobe trampoline\n",
 		checks, traps);
 	std::puts("Linux registry/scheduler services are test doubles; full UML boot and signed iOS text are not tested.");

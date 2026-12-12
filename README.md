@@ -15,6 +15,8 @@
   验证解码、状态机、真实宿主信号及 RX 页替换，并构建、审计开启探针的 Android 内核。
 - `kernelsu-compile-probe`：在同一后端上额外编译未修改的官方 KernelSU；
   单独记录 Kconfig 前提、实际编译和模块链接结果，失败保留原始诊断。
+- `kernelsu-builtin-probe`：将同一固定官方版本通过可审查的 UML 适配内建到内核，
+  保留 Manager、应用策略、SELinux 与 preinit，并审计真实对象和最终链接代码。
 
 这些 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
 官方 KernelSU 的 UML 系统调用、寄存器和 hook，并验证 iOS 上的可执行模块内存。

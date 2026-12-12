@@ -12,6 +12,7 @@ import sys
 
 from prepare_sources import ROOT, topic_inputs, kprobe_inputs
 import materialize_kprobe_topic as kprobe_topic
+import materialize_kernelsu_topic as kernelsu_topic
 
 COMMON = "codex/linux-6.18-common"
 ARM64 = "codex/linux-6.18-darwin"
@@ -53,7 +54,7 @@ def materialize_topic(source: Path) -> None:
                         encoding="utf-8", newline="\n")
 
 
-def apply(work: Path, source: Path, output: Path, kprobes: bool = False) -> None:
+def apply(work: Path, source: Path, output: Path, kprobes: bool = False, kernelsu: bool = False) -> None:
     if sys.platform != "darwin":
         raise ValueError("Linux topics are replayed only on the case-sensitive macOS runner")
     kernarium = work / "kernarium"
@@ -63,6 +64,9 @@ def apply(work: Path, source: Path, output: Path, kprobes: bool = False) -> None
     if topic["applied"] or topic["inputs"] != topic_inputs():
         raise ValueError("topic already applied or its reviewed inputs changed")
     probes = receipt["kprobe_topic"]
+    ksu = receipt["kernelsu_topic"]
+    if kernelsu and (not kprobes or ksu["applied"] or ksu["inputs"] != kernelsu_topic.inputs()):
+        raise ValueError("invalid KernelSU topic prerequisites or changed inputs")
     if kprobes and (probes["applied"] or probes["inputs"] != kprobe_inputs()):
         raise ValueError("kprobe topic already applied or its reviewed inputs changed")
     prepare = "kernel/mainline-6.18/scripts/prepare-source.sh"
@@ -95,6 +99,21 @@ def apply(work: Path, source: Path, output: Path, kprobes: bool = False) -> None
             "Reject unsupported instructions and keep signed iOS text unqualified.")
         head = git(source, "rev-parse", "HEAD", capture=True)
         probes.update({"applied": True, "topic_commit": head})
+    if kernelsu:
+        history = receipt["kernelsu_history"]
+        if not history["complete"]:
+            raise ValueError("official KernelSU version needs complete pinned history")
+        details = kernelsu_topic.materialize(source, work / "kernelsu",
+                    receipt["sources"]["kernelsu"]["commit"], history["upstream_version"])
+        git(source, "add", "--", "drivers/kernelsu", "drivers/Kconfig", "drivers/Makefile",
+            "arch/um/os-Darwin/Makefile", "arch/um/os-Darwin/ksu.c")
+        git(source, "diff", "--cached", "--check")
+        git(source, "commit", "-m", "arm64/um: integrate pinned official KernelSU with UML syscall adapters",
+            "-m", "Keep the six-argument syscall ABI and dispatch after ptrace and seccomp. "
+            "Retain official Manager, policy and SELinux code. Use Darwin memory protection "
+            "for bounded read-only page replacement without native fixmaps.")
+        head = git(source, "rev-parse", "HEAD", capture=True)
+        ksu.update({"applied": True, "topic_commit": head, **details})
     git(source, "rebase", "--onto", head, old_common, ARM64)
     # These are the only writers of generated patches, series and final trees.
     run(kernarium, "bash", regenerate)
@@ -144,6 +163,10 @@ def apply(work: Path, source: Path, output: Path, kprobes: bool = False) -> None
         for key in ("arm64_tree", "x86_64_tree", "generated_files_sha256",
                     "generated_diff_sha256", "managed_branch_verification", "fresh_replay_verification"):
             probes[key] = topic[key]
+    if kernelsu:
+        for key in ("arm64_tree", "x86_64_tree", "generated_files_sha256", "generated_diff_sha256",
+                    "managed_branch_verification", "fresh_replay_verification"):
+            ksu[key] = topic[key]
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(topic, indent=2))
 
@@ -154,5 +177,6 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--kprobes", action="store_true")
+    parser.add_argument("--kernelsu", action="store_true")
     args = parser.parse_args()
-    apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes)
+    apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes, args.kernelsu)

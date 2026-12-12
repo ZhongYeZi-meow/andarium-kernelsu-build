@@ -91,7 +91,7 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         elif not kernel.is_file() or file_sha256(kernel) != audit.get("kernel_sha256"):
             result["compilation"] = "failed"
             result["module_relocation_link_audit"] = "kernel-hash-mismatch"
-    if profile in ("kprobe-probe", "kernelsu-compile-probe"):
+    if profile in ("kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"):
         kprobe_audit_path = output / "kprobe-link-audit.json"
         kprobe_audit = json.loads(kprobe_audit_path.read_text()) if kprobe_audit_path.exists() else {}
         result["kprobe_link_audit"] = kprobe_audit.get("status", "not-run")
@@ -112,6 +112,18 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         result["kernelsu_link_audit"] = ksu.get("link_audit", {}).get("status", "not-run")
         result["kernelsu_kconfig_prerequisites"] = ksu.get("prerequisites", {}).get("status", "not-run")
         result["kernelsu_build_outcome"] = kernelsu_outcome
+    if profile == "kernelsu-builtin-probe":
+        builtin_path = output / "kernelsu-builtin-audit.json"
+        builtin = json.loads(builtin_path.read_text()) if builtin_path.exists() else {}
+        valid = (outcome == "success" and builtin.get("status") == "passed"
+                 and kernel.is_file() and file_sha256(kernel) == builtin.get("kernel_sha256")
+                 and (build / ".config").is_file()
+                 and file_sha256(build / ".config") == builtin.get("config_sha256"))
+        result["kernelsu_compilation"] = "passed" if valid else "failed"
+        result["kernelsu_link_audit"] = "passed" if valid else "failed"
+        result["kernelsu_integration"] = "official-pinned-with-UML-adaptation-builtin"
+        if not valid:
+            result["compilation"] = "failed"
     result["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     result["sources"] = load_pins(ROOT / "sources.lock.json")
     stage = output / "stage.txt"
@@ -131,6 +143,7 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         "kernelsu-build.json": output / "kernelsu-build.json",
         "kernelsu-build.log": output / "kernelsu-build.log",
         "kernelsu-uml-interfaces.tar.gz": output / "kernelsu-uml-interfaces.tar.gz",
+        "kernelsu-builtin-audit.json": output / "kernelsu-builtin-audit.json",
     }
     if result["compilation"] == "passed":
         files["experimental-vmlinux"] = kernel
@@ -184,7 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--volume", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--profile", choices=("baseline", "module-probe", "kprobe-probe", "kernelsu-compile-probe"), required=True)
+    parser.add_argument("--profile", choices=("baseline", "module-probe", "kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"), required=True)
     parser.add_argument("--outcome", choices=("success", "failure", "cancelled", "skipped"), required=True)
     parser.add_argument("--relocation-tests", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
     parser.add_argument("--kernelsu-outcome", choices=("success", "failure", "cancelled", "skipped"), default="skipped")

@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import materialize_kernelsu_topic as topic
+
+
+class KernelSUAdaptation(unittest.TestCase):
+    def setUp(self):
+        self.fixture = json.loads((ROOT / "tests/fixtures/kernelsu-context.json").read_text())
+        self.original = {name: value["text"].encode() for name, value in self.fixture["inputs"].items()}
+        for name, data in self.original.items():
+            self.assertEqual(hashlib.sha256(data).hexdigest(), self.fixture["inputs"][name]["sha256"])
+
+    def test_fixed_official_context_and_preserved_policy(self):
+        result = topic.adapt(self.original, 32765)
+        for name in self.original:
+            if name.startswith(("manager/", "policy/", "selinux/", "include/uapi/", "preinit/")):
+                self.assertEqual(result[name], self.original[name], name)
+        self.assertIn(b"KSU_VERSION := 32765", result["upstream-version.mk"])
+        self.assertNotIn(b"git fetch", result["Kbuild"])
+
+    def test_bad_late_context_is_rejected(self):
+        original = {**self.original, "hook/tp_marker.h": b"unreviewed context\n"}
+        with self.assertRaises(ValueError):
+            topic.adapt(original, 32765)
+
+    def test_invalid_linux_context_does_not_write_import(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            for name, text in (("drivers/Kconfig", "wrong context\n"),
+                               ("drivers/Makefile", "obj-y += base/\n"),
+                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n")):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            before = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+            with patch.object(topic, "official_files", return_value=self.original), self.assertRaises(ValueError):
+                topic.materialize(source, source, self.fixture["upstream"], 32765)
+            self.assertEqual(before, {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()})
+
+    def test_materialization_records_both_upstream_and_adapted_hashes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            for name, text in (("drivers/Kconfig", 'menu "Drivers"\n\nendmenu\n'),
+                               ("drivers/Makefile", "obj-y += base/\n"),
+                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n")):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            with patch.object(topic, "official_files", return_value=self.original):
+                receipt = topic.materialize(source, source, self.fixture["upstream"], 32765)
+            for name, digest in receipt["integrated_files_sha256"].items():
+                self.assertEqual(hashlib.sha256((source / topic.DEST / name).read_bytes()).hexdigest(), digest)
+            self.assertEqual(receipt["runtime_execution"], "not-run")
+            self.assertTrue((source / "arch/um/os-Darwin/ksu.c").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

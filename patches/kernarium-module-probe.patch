@@ -38,10 +38,10 @@ index 35fbdf7..71baca6 100644
  			uml_config_value=${uml_config_value#\"}
  			uml_config_value=${uml_config_value%\"}
 diff --git a/kernel/mainline-6.18/README.md b/kernel/mainline-6.18/README.md
-index 389f745..e6fe575 100644
+index 389f745..f8d741c 100644
 --- a/kernel/mainline-6.18/README.md
 +++ b/kernel/mainline-6.18/README.md
-@@ -105,6 +105,23 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
+@@ -105,6 +105,29 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
  and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
  accepted artifact.
  
@@ -62,24 +62,31 @@ index 389f745..e6fe575 100644
 +qualified. A kernel build does not establish probe execution or KernelSU
 +authorization, and this configuration is not an accepted artifact.
 +
++`--kernelsu-builtin-probe` additionally builds the pinned official KernelSU
++topic into the experimental Android kernel. Its UML adapter preserves the
++six-argument syscall ABI and dispatches after ptrace and seccomp checks. Manager,
++application policy and SELinux support remain enabled; boot, authorization and
++signed iOS memory permissions need separate validation.
++
  ### Kernel self-protection
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index 3092a40..7bc54f5 100755
+index 3092a40..eb960b0 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
-@@ -25,7 +25,8 @@ usage()
+@@ -25,7 +25,9 @@ usage()
  	cat <<'EOF'
  Usage: kernel/mainline-6.18/build/build-kernel.sh \
         --build PATH [--slice arm64|x86_64] [--jobs N]
 -       [--product linux|android] [--lockdep]
 +       [--product linux|android] [--lockdep] [--module-probe] [--kprobe-probe]
++       [--kernelsu-builtin-probe]
 +       [--external-module PATH --external-symbol NAME]
  
  The compiler, linker, make program, cross prefix, and tool overrides are
  configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
-@@ -51,6 +52,21 @@ The source is always read from the required, Git-ignored
+@@ -51,6 +53,24 @@ The source is always read from the required, Git-ignored
  kernel/mainline-6.18/source-location.conf. --lockdep also applies
  config/lockdep.fragment last, for a lock-checking probe kernel, which is never
  an accepted artifact.
@@ -91,6 +98,9 @@ index 3092a40..7bc54f5 100755
 +--kprobe-probe requires --module-probe and additionally enables the experimental
 +Darwin arm64 BRK/XOL backend. It requires a host that permits unsigned RX memory
 +and text replacement; it does not qualify signed iOS code or KernelSU runtime.
++--kernelsu-builtin-probe requires --kprobe-probe and the pinned KernelSU topic.
++It installs target UAPI headers and builds KernelSU into the experimental kernel.
++Manager, app-policy and SELinux checks remain enabled; runtime is unqualified.
 +--external-module and --external-symbol require --module-probe. After the
 +kernel and self-test module, install target UAPI headers and compile this
 +external source with CONFIG_NAME=m in the same Kbuild context. This selects
@@ -101,18 +111,19 @@ index 3092a40..7bc54f5 100755
  EOF
  }
  
-@@ -58,6 +74,10 @@ BUILD_DIR=''
+@@ -58,6 +78,11 @@ BUILD_DIR=''
  SLICE=arm64
  PRODUCT=linux
  LOCKDEP=0
 +MODULE_PROBE=0
 +KPROBE_PROBE=0
++KERNELSU_BUILTIN_PROBE=0
 +EXTERNAL_MODULE=''
 +EXTERNAL_SYMBOL=''
  while [ "$#" -gt 0 ]; do
  	case "$1" in
  	--slice)
-@@ -84,6 +104,24 @@ while [ "$#" -gt 0 ]; do
+@@ -84,6 +109,28 @@ while [ "$#" -gt 0 ]; do
  		LOCKDEP=1
  		shift
  		;;
@@ -122,6 +133,10 @@ index 3092a40..7bc54f5 100755
 +		;;
 +	--kprobe-probe)
 +		KPROBE_PROBE=1
++		shift
++		;;
++	--kernelsu-builtin-probe)
++		KERNELSU_BUILTIN_PROBE=1
 +		shift
 +		;;
 +	--external-module)
@@ -137,7 +152,7 @@ index 3092a40..7bc54f5 100755
  	-h|--help)
  		usage
  		exit 0
-@@ -107,6 +145,23 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+@@ -107,6 +154,27 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
  	usage >&2
  	exit 2
  }
@@ -147,6 +162,10 @@ index 3092a40..7bc54f5 100755
 +fi
 +if [ "$KPROBE_PROBE" -eq 1 ]; then
 +	[ "$MODULE_PROBE" -eq 1 ] || fail "--kprobe-probe requires --module-probe"
++fi
++if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ]; then
++	[ "$KPROBE_PROBE" -eq 1 ] && [ -z "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ] ||
++		fail "--kernelsu-builtin-probe requires --kprobe-probe without an external module"
 +fi
 +if [ -n "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ]; then
 +	[ "$MODULE_PROBE" -eq 1 ] && [ -n "$EXTERNAL_MODULE" ] && [ -n "$EXTERNAL_SYMBOL" ] ||
@@ -161,7 +180,7 @@ index 3092a40..7bc54f5 100755
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -272,18 +327,37 @@ fi
+@@ -272,20 +340,49 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
@@ -170,6 +189,11 @@ index 3092a40..7bc54f5 100755
 +fi
 +if [ "$KPROBE_PROBE" -eq 1 ]; then
 +	set -- "$@" "$CONFIG_DIR/kprobe-probe.fragment"
++fi
++if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ]; then
++	[ -f "$SOURCE_DIR/drivers/kernelsu/upstream-version.mk" ] ||
++		fail "the replay lacks the pinned official KernelSU topic"
++	set -- "$@" "$CONFIG_DIR/kernelsu-builtin-probe.fragment"
 +fi
  uml_kernel_config_compose "$SOURCE_DIR" "$BUILD_DIR/.config" "$@" ||
  	fail "cannot compose the kernel configuration"
@@ -199,8 +223,15 @@ index 3092a40..7bc54f5 100755
 +		--forbidden "$forbidden_options" ||
  		fail "the Android kernel configuration violates its product policy"
  fi
++if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ]; then
++	run_make -j"$UML_KERNEL_JOBS" "INSTALL_HDR_PATH=$BUILD_DIR/usr" headers_install
++	[ -s "$BUILD_DIR/usr/include/linux/unistd.h" ] ||
++		fail "KernelSU requires installed target UAPI headers"
++fi
  run_make -j"$UML_KERNEL_JOBS"
-@@ -296,4 +370,27 @@ if [ "$(uname -s)" = Darwin ]; then
+ [ -f "$BUILD_DIR/vmlinux" ] ||
+ 	fail "Kbuild completed without producing $BUILD_DIR/vmlinux"
+@@ -296,4 +393,27 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -228,6 +259,19 @@ index 3092a40..7bc54f5 100755
 +	printf '%s\n' complete >"$BUILD_DIR/external-module-stage.txt"
 +fi
  printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
+diff --git a/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
+new file mode 100644
+index 0000000..baecc38
+--- /dev/null
++++ b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Experimental builtin integration of the pinned official KernelSU source.
++CONFIG_KSU=y
++# CONFIG_KSU_DEBUG is not set
++# CONFIG_KSU_DISABLE_MANAGER is not set
++# CONFIG_KSU_DISABLE_POLICY is not set
++CONFIG_FTRACE_SYSCALLS=y
 diff --git a/kernel/mainline-6.18/config/kprobe-probe.fragment b/kernel/mainline-6.18/config/kprobe-probe.fragment
 new file mode 100644
 index 0000000..2bb1471

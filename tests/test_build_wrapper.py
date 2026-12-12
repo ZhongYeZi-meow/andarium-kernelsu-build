@@ -49,6 +49,7 @@ if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
 python3() {
     case "$1" in
     */apply_module_topic.py)
+        case " $* " in *' --kernelsu '*) echo 'official-topic' >> "$TRACE" ;; esac
         case " $* " in *' --kprobes '*) echo 'topic --kprobes' >> "$TRACE" ;; *) echo topic >> "$TRACE" ;; esac
         if [ "${FAIL_TOPIC:-0}" = 1 ]; then return 24; fi ;;
     */check_module_backend.py)
@@ -60,6 +61,9 @@ python3() {
     */build_kernelsu.py)
         echo kernelsu >> "$TRACE"
         if [ "${FAIL_KERNELSU:-0}" = 1 ]; then return 27; fi ;;
+    */check_kernelsu_builtin.py)
+        echo kernelsu-builtin-audit >> "$TRACE"
+        if [ "${FAIL_KERNELSU_BUILTIN:-0}" = 1 ]; then return 28; fi ;;
     *) return 99 ;;
     esac
 }
@@ -178,6 +182,20 @@ python3() {
         result = self.run_wrapper(profile="kernelsu-compile-probe", phase="kernelsu")
         self.assertEqual(result.returncode, 27, result.stderr)
         self.assertEqual(self.stage(), "kernelsu-compile-probe")
+
+    def test_builtin_integration_requires_topic_and_final_audit(self):
+        result = self.run_wrapper(profile="kernelsu-builtin-probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("official-topic", self.calls())
+        self.assertIn("--kernelsu-builtin-probe", next(c for c in self.calls() if c.startswith("kernel ")))
+        self.assertEqual(self.calls()[-1], "kernelsu-builtin-audit")
+        self.assertEqual(self.stage(), "compile-complete")
+
+    def test_builtin_audit_failure_is_not_compile_success(self):
+        self.env["FAIL_KERNELSU_BUILTIN"] = "1"
+        result = self.run_wrapper(profile="kernelsu-builtin-probe", phase="kernel")
+        self.assertEqual(result.returncode, 28, result.stderr)
+        self.assertEqual(self.stage(), "kernelsu-builtin-link-audit")
 
     def test_kernelsu_phase_requires_explicit_profile(self):
         for profile in ("baseline", "module-probe", "kprobe-probe"):

@@ -187,6 +187,19 @@ class KprobeReport(unittest.TestCase):
         self.assertEqual(self.result()["kernelsu_compilation"], "failed")
         self.assertNotIn("experimental-kernelsu.ko", self.result()["inventory"])
 
+    def test_builtin_kernelsu_needs_audit_bound_to_kernel_and_config(self):
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-builtin-probe")
+        self.assertEqual(self.result()["kernelsu_compilation"], "failed")
+        self.assertNotIn("experimental-vmlinux", self.result()["inventory"])
+        self.write_json("kernelsu-builtin-audit.json", {
+            "status": "passed", "kernel_sha256": hashlib.sha256((self.build / "vmlinux").read_bytes()).hexdigest(),
+            "config_sha256": hashlib.sha256((self.build / ".config").read_bytes()).hexdigest()})
+        self.report(profile="kernelsu-builtin-probe")
+        self.assertEqual(self.result()["kernelsu_compilation"], "passed")
+        self.assertEqual(self.result()["kernelsu_manager_and_authorization"], "not-run")
+        self.assertFalse(self.result()["release_eligible"])
+
 
 if __name__ == "__main__":
     unittest.main()
