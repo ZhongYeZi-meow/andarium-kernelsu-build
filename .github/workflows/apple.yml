@@ -50,6 +50,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       APPLE_PLATFORM: ${{ matrix.platform }}
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       KERNEL_RUN: ${{ inputs.kernel_run }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -72,7 +73,7 @@ jobs:
           { sw_vers; xcodebuild -version; xcodebuild -showsdks; xcrun simctl list runtimes; df -h; } \
             > "$OUTPUT_ROOT/apple-toolchain.txt"
           test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
-          test "$(xcodebuild -version | awk '/^Xcode / {print $2}' | cut -d. -f1)" -ge 27
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Prepare pinned application sources
