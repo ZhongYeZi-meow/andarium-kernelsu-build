@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Apple parser toolchain diagnostics
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  headers:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect target endian definitions and generated lexer headers
+        run: |
+          set -euo pipefail
+          brew install flex bison
+          mkdir -p diagnostics
+          python3 scripts/probe_apple_endian.py diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apple-header-diagnostics-${{ github.run_id }}
+          path: diagnostics/
+          retention-days: 7
