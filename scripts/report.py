@@ -8,11 +8,15 @@ import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import xml.etree.ElementTree as ET
 
 from prepare_sources import ROOT, load_pins
+
+MODULE_PROBE_PROFILES = frozenset(("module-probe", "kprobe-probe", "kernelsu-compile-probe"))
+KPROBE_PROFILES = frozenset(("kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"))
 
 
 def file_sha256(path: Path) -> str:
@@ -32,8 +36,18 @@ def elf_identity(path: Path, expected_type: int) -> bool:
             and struct.unpack_from("<HH", header, 16) == (expected_type, 183))
 
 
+def config_symbol(config_text: str, name: str) -> str | None:
+    match = re.search(rf"^CONFIG_{name}=(.+)$", config_text, re.M)
+    if match:
+        return match.group(1)
+    if f"# CONFIG_{name} is not set" in config_text.splitlines():
+        return "n"
+    return None
+
+
 def status(profile: str, outcome: str, kernel: bool, probe: bool) -> dict:
-    compiled = outcome == "success" and kernel and (profile == "baseline" or probe)
+    needs_probe = profile in MODULE_PROBE_PROFILES
+    compiled = outcome == "success" and kernel and (not needs_probe or probe)
     return {
         "profile": profile,
         "compilation": "passed" if compiled else "failed",
@@ -81,17 +95,26 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
     kernel = build / "vmlinux"
     module = build / "module-probe" / "kernarium_module_probe.ko"
     result = status(profile, outcome, elf_identity(kernel, 3), elf_identity(module, 1))
+    config_path = build / ".config"
+    config_text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+    module_config = config_symbol(config_text, "MODULES")
+    result["linux_module_loader"] = "disabled" if module_config == "n" else (
+        "enabled" if module_config in ("y", "m") else "unknown")
     result["module_relocation_algorithm_tests"] = relocation_tests
     audit_path = output / "module-link-audit.json"
     audit = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else {}
-    result["module_relocation_link_audit"] = audit.get("status", "not-run")
+    result["module_relocation_link_audit"] = (
+        audit.get("status", "not-run") if profile in MODULE_PROBE_PROFILES else "not-applicable")
     if profile != "baseline" and outcome == "success":
-        if audit.get("status") != "passed" or relocation_tests != "success":
+        if relocation_tests != "success":
             result["compilation"] = "failed"
-        elif not kernel.is_file() or file_sha256(kernel) != audit.get("kernel_sha256"):
+        elif profile in MODULE_PROBE_PROFILES and audit.get("status") != "passed":
+            result["compilation"] = "failed"
+        elif (profile in MODULE_PROBE_PROFILES and
+              (not kernel.is_file() or file_sha256(kernel) != audit.get("kernel_sha256"))):
             result["compilation"] = "failed"
             result["module_relocation_link_audit"] = "kernel-hash-mismatch"
-    if profile in ("kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"):
+    if profile in KPROBE_PROFILES:
         kprobe_audit_path = output / "kprobe-link-audit.json"
         kprobe_audit = json.loads(kprobe_audit_path.read_text()) if kprobe_audit_path.exists() else {}
         result["kprobe_link_audit"] = kprobe_audit.get("status", "not-run")
@@ -116,12 +139,15 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         builtin_path = output / "kernelsu-builtin-audit.json"
         builtin = json.loads(builtin_path.read_text()) if builtin_path.exists() else {}
         valid = (outcome == "success" and builtin.get("status") == "passed"
+                 and builtin.get("linux_module_loader") == "disabled"
+                 and module_config == "n" and not result["probe_elf_present"]
                  and kernel.is_file() and file_sha256(kernel) == builtin.get("kernel_sha256")
                  and (build / ".config").is_file()
                  and file_sha256(build / ".config") == builtin.get("config_sha256"))
         result["kernelsu_compilation"] = "passed" if valid else "failed"
         result["kernelsu_link_audit"] = "passed" if valid else "failed"
         result["kernelsu_integration"] = "official-pinned-with-UML-adaptation-builtin"
+        result["kernelsu_config_policy"] = "passed" if module_config == "n" else "failed"
         if not valid:
             result["compilation"] = "failed"
     result["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -147,14 +173,14 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
     }
     if result["compilation"] == "passed":
         files["experimental-vmlinux"] = kernel
-        if profile != "baseline":
+        if profile in MODULE_PROBE_PROFILES:
             files["kernarium_module_probe.ko"] = module
     else:
         # Failed gates must retain the actual evidence without publishing it
         # under the successful experimental-output names.
         if result["kernel_elf_present"]:
             files["diagnostic-vmlinux"] = kernel
-        if result["probe_elf_present"]:
+        if profile in MODULE_PROBE_PROFILES and result["probe_elf_present"]:
             files["diagnostic-module-probe.ko"] = module
     if profile == "kernelsu-compile-probe":
         ksu_module = build / "external-module/kernelsu.ko"
@@ -173,7 +199,7 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
             shutil.copyfile(source, destination)
         inventory[name] = {"size": destination.stat().st_size, "sha256": file_sha256(destination)}
     result["inventory"] = inventory
-    if profile != "baseline" and result["compilation"] == "passed":
+    if profile in MODULE_PROBE_PROFILES and result["compilation"] == "passed":
         if inventory["experimental-vmlinux"]["sha256"] != audit.get("kernel_sha256"):
             result["compilation"] = "failed"
             result["module_relocation_link_audit"] = "kernel-hash-mismatch"

@@ -15,6 +15,14 @@ from report import collect, elf_identity, status
 
 
 class SourcePins(unittest.TestCase):
+    def test_build_overlay_excludes_generated_linux_series(self):
+        patch = (ROOT / "patches/kernarium-module-probe.patch").read_text()
+        paths = [line.split(" b/", 1)[1] for line in patch.splitlines()
+                 if line.startswith("diff --git ")]
+        self.assertTrue(paths)
+        self.assertFalse(any("/patches/" in path for path in paths),
+                         "Linux series must be produced by apply_module_topic.py on the runner")
+
     def test_official_pinned_sources(self):
         self.assertEqual(load_pins(ROOT / "sources.lock.json")["kernelsu"]["repository"],
                          "https://github.com/tiann/KernelSU.git")
@@ -44,6 +52,9 @@ class BuildStatus(unittest.TestCase):
 
     def test_baseline_needs_no_module(self):
         self.assertEqual(status("baseline", "success", True, False)["compilation"], "passed")
+
+    def test_builtin_kernelsu_needs_no_module_probe_elf(self):
+        self.assertEqual(status("kernelsu-builtin-probe", "success", True, False)["compilation"], "passed")
 
     def test_compiled_is_not_rooted(self):
         result = status("module-probe", "success", True, True)

@@ -13,21 +13,28 @@ index 1496e3d..ec6734f 100644
    console PTY assertion, run by the standalone kernel build with explicit
    source and build paths (Apple product configuration consumes only bundles);
 diff --git a/kernel/common/tooling/config-fragments.sh b/kernel/common/tooling/config-fragments.sh
-index 35fbdf7..71baca6 100644
+index 35fbdf7..c71f7ed 100644
 --- a/kernel/common/tooling/config-fragments.sh
 +++ b/kernel/common/tooling/config-fragments.sh
-@@ -36,8 +36,8 @@ uml_kernel_config_compose()
+@@ -36,12 +36,14 @@ uml_kernel_config_compose()
  }
  
  # Apply $uml_config_fragment to $uml_config_file. A line enables a symbol,
 -# sets a decimal or string value, or disables a symbol; nothing else is
 -# accepted. --keep-case keeps scripts/config from upper-casing symbols such as
+-# FONT_8x16.
 +# selects a module, sets a decimal or string value, or disables a symbol;
-+# nothing else is accepted. --keep-case keeps scripts/config from upper-casing symbols such as
- # FONT_8x16.
++# nothing else is accepted. --keep-case keeps scripts/config from upper-casing
++# symbols such as FONT_8x16.
  uml_kernel_config_apply()
  {
-@@ -49,6 +49,9 @@ uml_kernel_config_apply()
++	uml_config_cr=$(printf '\r')
+ 	while IFS= read -r uml_config_line; do
++		uml_config_line=${uml_config_line%"$uml_config_cr"}
+ 		uml_config_symbol=${uml_config_line%%=*}
+ 		uml_config_symbol=${uml_config_symbol#CONFIG_}
+ 		uml_config_value=${uml_config_line#*=}
+@@ -49,6 +51,9 @@ uml_kernel_config_apply()
  		CONFIG_*=y)
  			set -- -e "$uml_config_symbol"
  			;;
@@ -37,11 +44,27 @@ index 35fbdf7..71baca6 100644
  		CONFIG_*=\"*\")
  			uml_config_value=${uml_config_value#\"}
  			uml_config_value=${uml_config_value%\"}
+@@ -107,6 +112,7 @@ uml_kernel_config_verify()
+ 	}
+ 	BEGIN {
+ 		while ((getline line < config) > 0) {
++			sub(/\r$/, "", line)
+ 			if (match(line, /^CONFIG_[A-Za-z0-9_]+=/)) {
+ 				split(line, parts, "=")
+ 				built[parts[1]] = substr(line, index(line, "=") + 1)
+@@ -118,6 +124,7 @@ uml_kernel_config_verify()
+ 		}
+ 		close(config)
+ 	}
++	{ sub(/\r$/, "") }
+ 	/^#/ && !/^# CONFIG_[A-Za-z0-9_]+ is not set$/ { next }
+ 	/^$/ { next }
+ 	{
 diff --git a/kernel/mainline-6.18/README.md b/kernel/mainline-6.18/README.md
-index 389f745..f8d741c 100644
+index 389f745..faf8977 100644
 --- a/kernel/mainline-6.18/README.md
 +++ b/kernel/mainline-6.18/README.md
-@@ -105,6 +105,29 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
+@@ -105,6 +105,33 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
  and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
  accepted artifact.
  
@@ -59,20 +82,24 @@ index 389f745..f8d741c 100644
 +return-probe backend. The shared topic is available to the arm64 slice but
 +does not advertise probes for the x86-64 userspace slice. Its host must permit
 +unsigned RX slots and RX text-page replacement; signed iOS text is not
-+qualified. A kernel build does not establish probe execution or KernelSU
-+authorization, and this configuration is not an accepted artifact.
++qualified. Kprobes do not require Linux loadable-module support. A kernel build
++does not establish probe execution or KernelSU authorization, and this
++configuration is not an accepted artifact.
 +
 +`--kernelsu-builtin-probe` additionally builds the pinned official KernelSU
 +topic into the experimental Android kernel. Its UML adapter preserves the
 +six-argument syscall ABI and dispatches after ptrace and seccomp checks. Manager,
-+application policy and SELinux support remain enabled; boot, authorization and
-+signed iOS memory permissions need separate validation.
++application policy and SELinux support remain enabled, with
++`CONFIG_MODULES=n`. KernelSU's built-in mode and its systemless modules are
++distinct from Linux `.ko` loading; the separate `--module-probe` is not a
++prerequisite. Boot, authorization and signed iOS memory permissions need
++separate validation.
 +
  ### Kernel self-protection
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index 3092a40..eb960b0 100755
+index 3092a40..ca17699 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
 @@ -25,7 +25,9 @@ usage()
@@ -86,7 +113,7 @@ index 3092a40..eb960b0 100755
  
  The compiler, linker, make program, cross prefix, and tool overrides are
  configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
-@@ -51,6 +53,24 @@ The source is always read from the required, Git-ignored
+@@ -51,6 +53,26 @@ The source is always read from the required, Git-ignored
  kernel/mainline-6.18/source-location.conf. --lockdep also applies
  config/lockdep.fragment last, for a lock-checking probe kernel, which is never
  an accepted artifact.
@@ -95,11 +122,13 @@ index 3092a40..eb960b0 100755
 +It preserves every other Android policy check. Its output is not a release
 +artifact, does not enable KernelSU, and must not be published or installed
 +as an accepted runtime. A successful build is not a module execution test.
-+--kprobe-probe requires --module-probe and additionally enables the experimental
-+Darwin arm64 BRK/XOL backend. It requires a host that permits unsigned RX memory
-+and text replacement; it does not qualify signed iOS code or KernelSU runtime.
++--kprobe-probe enables the experimental Darwin arm64 BRK/XOL backend without
++requiring Linux module loading. It requires a host that permits unsigned RX
++memory and text replacement; it does not qualify signed iOS code or KernelSU
++runtime.
 +--kernelsu-builtin-probe requires --kprobe-probe and the pinned KernelSU topic.
-+It installs target UAPI headers and builds KernelSU into the experimental kernel.
++It must not be combined with --module-probe. It installs target UAPI headers
++and builds KernelSU into the experimental kernel with CONFIG_MODULES disabled.
 +Manager, app-policy and SELinux checks remain enabled; runtime is unqualified.
 +--external-module and --external-symbol require --module-probe. After the
 +kernel and self-test module, install target UAPI headers and compile this
@@ -111,7 +140,7 @@ index 3092a40..eb960b0 100755
  EOF
  }
  
-@@ -58,6 +78,11 @@ BUILD_DIR=''
+@@ -58,6 +80,11 @@ BUILD_DIR=''
  SLICE=arm64
  PRODUCT=linux
  LOCKDEP=0
@@ -123,7 +152,7 @@ index 3092a40..eb960b0 100755
  while [ "$#" -gt 0 ]; do
  	case "$1" in
  	--slice)
-@@ -84,6 +109,28 @@ while [ "$#" -gt 0 ]; do
+@@ -84,6 +111,28 @@ while [ "$#" -gt 0 ]; do
  		LOCKDEP=1
  		shift
  		;;
@@ -152,7 +181,7 @@ index 3092a40..eb960b0 100755
  	-h|--help)
  		usage
  		exit 0
-@@ -107,6 +154,27 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+@@ -107,6 +156,30 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
  	usage >&2
  	exit 2
  }
@@ -161,11 +190,14 @@ index 3092a40..eb960b0 100755
 +		fail "--module-probe requires --product android --slice arm64 without --lockdep"
 +fi
 +if [ "$KPROBE_PROBE" -eq 1 ]; then
-+	[ "$MODULE_PROBE" -eq 1 ] || fail "--kprobe-probe requires --module-probe"
++	[ "$PRODUCT" = android ] && [ "$SLICE" = arm64 ] && [ "$LOCKDEP" -eq 0 ] ||
++		fail "--kprobe-probe requires --product android --slice arm64 without --lockdep"
 +fi
 +if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ]; then
-+	[ "$KPROBE_PROBE" -eq 1 ] && [ -z "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ] ||
-+		fail "--kernelsu-builtin-probe requires --kprobe-probe without an external module"
++	[ "$KPROBE_PROBE" -eq 1 ] && [ "$MODULE_PROBE" -eq 0 ] &&
++		[ "$PRODUCT" = android ] && [ "$SLICE" = arm64 ] && [ "$LOCKDEP" -eq 0 ] &&
++		[ -z "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ] ||
++		fail "--kernelsu-builtin-probe requires Android arm64 kprobes, no module probe and no external module"
 +fi
 +if [ -n "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ]; then
 +	[ "$MODULE_PROBE" -eq 1 ] && [ -n "$EXTERNAL_MODULE" ] && [ -n "$EXTERNAL_SYMBOL" ] ||
@@ -180,7 +212,7 @@ index 3092a40..eb960b0 100755
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -272,20 +340,49 @@ fi
+@@ -272,20 +345,53 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
@@ -204,6 +236,10 @@ index 3092a40..eb960b0 100755
 +	if grep -E '^CONFIG_[A-Z0-9_]+=m$' "$BUILD_DIR/.config" >&2; then
 +		fail "module-probe requires product features built-in, not in-tree modules"
 +	fi
++fi
++if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ] &&
++	grep -Eq '^CONFIG_MODULES=(y|m)$' "$BUILD_DIR/.config"; then
++	fail "kernelsu-builtin-probe requires CONFIG_MODULES=n"
 +fi
  if [ "$PRODUCT" = android ]; then
 +	forbidden_options="$CONFIG_DIR/android-forbidden-options.txt"
@@ -231,7 +267,7 @@ index 3092a40..eb960b0 100755
  run_make -j"$UML_KERNEL_JOBS"
  [ -f "$BUILD_DIR/vmlinux" ] ||
  	fail "Kbuild completed without producing $BUILD_DIR/vmlinux"
-@@ -296,4 +393,27 @@ if [ "$(uname -s)" = Darwin ]; then
+@@ -296,4 +402,27 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -261,13 +297,14 @@ index 3092a40..eb960b0 100755
  printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
 diff --git a/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
 new file mode 100644
-index 0000000..baecc38
+index 0000000..5b0873c
 --- /dev/null
 +++ b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +# Experimental builtin integration of the pinned official KernelSU source.
 +CONFIG_KSU=y
++# CONFIG_MODULES is not set
 +# CONFIG_KSU_DEBUG is not set
 +# CONFIG_KSU_DISABLE_MANAGER is not set
 +# CONFIG_KSU_DISABLE_POLICY is not set
@@ -383,7 +420,7 @@ index 0000000..66d813e
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("Darwin UML module execution probe; not KernelSU");
 diff --git a/tests/tooling/kernel/test_config_fragments.sh b/tests/tooling/kernel/test_config_fragments.sh
-index 5210b6f..7cb17ed 100755
+index 5210b6f..a4d6f59 100755
 --- a/tests/tooling/kernel/test_config_fragments.sh
 +++ b/tests/tooling/kernel/test_config_fragments.sh
 @@ -47,6 +47,7 @@ cat >"$TEST_ROOT/overlay.fragment" <<'EOF'
@@ -402,7 +439,24 @@ index 5210b6f..7cb17ed 100755
  [--file][$CONFIG][--keep-case][-e][FONT_8x16]
  [--file][$CONFIG][--keep-case][--set-val][NR][64]
  [--file][$CONFIG][--keep-case][--set-str][LSM][landlock,smack]
-@@ -76,7 +78,7 @@ cmp -s "$TEST_ROOT/expected.log" "$CONFIG_LOG" || {
+@@ -73,10 +75,24 @@ cmp -s "$TEST_ROOT/expected.log" "$CONFIG_LOG" || {
+ 	fail "fragment lines did not become the expected scripts/config calls"
+ }
+ 
++# Windows checkouts may turn tracked fragments into CRLF; parsing must preserve
++# the same settings as the LF form used by the Darwin build.
++printf 'CONFIG_CRLF_ENABLED=y\r\n# CONFIG_CRLF_DISABLED is not set\r\n' \
++	>"$TEST_ROOT/crlf.fragment"
++: >"$CONFIG_LOG"
++uml_kernel_config_compose "$SOURCE" "$CONFIG" "$TEST_ROOT/base.fragment" \
++	"$TEST_ROOT/crlf.fragment" || fail "CRLF config fragment did not compose"
++cat >"$TEST_ROOT/expected-crlf.log" <<EOF
++[--file][$CONFIG][--keep-case][-e][CRLF_ENABLED]
++[--file][$CONFIG][--keep-case][-d][CRLF_DISABLED]
++EOF
++cmp -s "$TEST_ROOT/expected-crlf.log" "$CONFIG_LOG" ||
++	fail "CRLF config fragment lines were not normalized"
++
  # Callers test the status, which suspends errexit inside the functions, so a
  # rejection must still stop composition before the rejected line is applied.
  for line in \
@@ -411,7 +465,7 @@ index 5210b6f..7cb17ed 100755
  	'CONFIG_OFF=n' \
  	'CONFIG_HEX=0x10' \
  	'CONFIG_NEGATIVE=-1' \
-@@ -125,16 +127,19 @@ CONFIG_SHARED=y
+@@ -125,22 +141,31 @@ CONFIG_SHARED=y
  CONFIG_NR=64
  CONFIG_LSM="landlock,smack"
  CONFIG_SELECTED=y
@@ -431,7 +485,19 @@ index 5210b6f..7cb17ed 100755
  # CONFIG_DISABLED is not set
  EOF
  uml_kernel_config_verify "$TEST_ROOT/resolved.config" \
-@@ -158,6 +163,12 @@ check_mismatch()
+ 	"$TEST_ROOT/requested-base.fragment" \
+ 	"$TEST_ROOT/requested-overlay.fragment" ||
+ 	fail "a configuration matching its fragments was rejected"
++printf 'CONFIG_CRLF_ENABLED=y\r\n# CONFIG_CRLF_DISABLED is not set\r\n' \
++	>"$TEST_ROOT/crlf.fragment"
++printf 'CONFIG_CRLF_ENABLED=y\r\n# CONFIG_CRLF_DISABLED is not set\r\n' \
++	>"$TEST_ROOT/crlf.config"
++uml_kernel_config_verify "$TEST_ROOT/crlf.config" "$TEST_ROOT/crlf.fragment" ||
++	fail "CRLF config and fragment were not verified"
+ 
+ check_mismatch()
+ {
+@@ -158,6 +183,12 @@ check_mismatch()
  }
  check_mismatch 'CONFIG_DROPPED=y' \
  	"CONFIG_DROPPED: $TEST_ROOT/mismatch.fragment requested y, resolved absent"
@@ -444,7 +510,7 @@ index 5210b6f..7cb17ed 100755
  check_mismatch '# CONFIG_SELECTED is not set' \
  	"CONFIG_SELECTED: $TEST_ROOT/mismatch.fragment requested n, resolved y"
  check_mismatch 'CONFIG_NR=32' \
-@@ -235,4 +246,21 @@ list_problems=$(awk '
+@@ -235,4 +266,56 @@ list_problems=$(awk '
  	fail "the Android symbol lists contradict the fragments"
  }
  
@@ -461,8 +527,43 @@ index 5210b6f..7cb17ed 100755
 +done
 +expect_diagnostic "CONFIG_KPROBES: $KPROBE_FRAGMENT requested y, resolved absent" \
 +	uml_kernel_config_verify "$TEST_ROOT/resolved.config" "$KPROBE_FRAGMENT"
-+expect_diagnostic "--kprobe-probe requires --module-probe" \
++
++# Kprobes can be composed without enabling Linux loadable modules.
++: >"$CONFIG_LOG"
++uml_kernel_config_compose "$SOURCE" "$CONFIG" "$TEST_ROOT/base.fragment" \
++	"$KPROBE_FRAGMENT" || fail "kprobe-only fragment did not compose"
++for symbol in UML_ARM64_KPROBES KPROBES KRETPROBES; do
++	grep -F "[--keep-case][-e][$symbol]" "$CONFIG_LOG" >/dev/null ||
++		fail "kprobe-only composition did not request $symbol"
++done
++if grep -F 'MODULES' "$CONFIG_LOG" >/dev/null; then
++	fail "kprobe-only composition unexpectedly requested Linux module loading"
++fi
++
++KSU_FRAGMENT="$ANDROID_CONFIG_DIR/kernelsu-builtin-probe.fragment"
++: >"$CONFIG_LOG"
++uml_kernel_config_compose "$SOURCE" "$CONFIG" "$TEST_ROOT/base.fragment" \
++	"$KPROBE_FRAGMENT" "$KSU_FRAGMENT" ||
++	fail "builtin KernelSU fragment did not compose"
++grep -F '[--keep-case][-d][MODULES]' "$CONFIG_LOG" >/dev/null ||
++	fail "builtin KernelSU did not explicitly disable Linux modules"
++cat >"$TEST_ROOT/kernelsu.config" <<'EOF'
++CONFIG_KSU=y
++# CONFIG_MODULES is not set
++# CONFIG_KSU_DEBUG is not set
++# CONFIG_KSU_DISABLE_MANAGER is not set
++# CONFIG_KSU_DISABLE_POLICY is not set
++CONFIG_FTRACE_SYSCALLS=y
++EOF
++uml_kernel_config_verify "$TEST_ROOT/kernelsu.config" "$KSU_FRAGMENT" ||
++	fail "builtin KernelSU config with Linux modules disabled was rejected"
++
++expect_diagnostic "--kprobe-probe requires --product android --slice arm64 without --lockdep" \
 +	sh "$ROOT_DIR/kernel/mainline-6.18/build/build-kernel.sh" \
-+	--build "$TEST_ROOT/build" --product android --kprobe-probe
++	--build "$TEST_ROOT/build" --product linux --kprobe-probe
++expect_diagnostic "--kernelsu-builtin-probe requires Android arm64 kprobes, no module probe and no external module" \
++	sh "$ROOT_DIR/kernel/mainline-6.18/build/build-kernel.sh" \
++	--build "$TEST_ROOT/build" --product android --kprobe-probe \
++	--kernelsu-builtin-probe --module-probe
 +
  printf '%s\n' "kernel config fragment composition tests passed"

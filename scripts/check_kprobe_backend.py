@@ -31,7 +31,7 @@ def require(ok: bool, message: str) -> None:
 def audit(data: bytes, config_text: str) -> dict:
     config = dict(re.findall(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", config_text, re.M))
     for key in ("UML", "UML_ARM64", "UML_ARM64_KPROBES", "HAVE_KPROBES", "HAVE_KRETPROBES",
-                "KPROBES", "KRETPROBES", "KALLSYMS", "KALLSYMS_ALL", "MODULES", "SECURITY_SELINUX"):
+                "KPROBES", "KRETPROBES", "KALLSYMS", "KALLSYMS_ALL", "SECURITY_SELINUX"):
         require(config.get("CONFIG_" + key) == "y", f"missing CONFIG_{key}=y")
     for key in ("UML_X86_64_USERSPACE_ONLY", "OPTPROBES", "KPROBES_ON_FTRACE", "KRETPROBE_ON_RETHOOK",
                 "KSU_DISABLE_POLICY", "KSU_DISABLE_MANAGER"):

@@ -16,15 +16,17 @@
 - `kernelsu-compile-probe`：在同一后端上额外编译未修改的官方 KernelSU；
   单独记录 Kconfig 前提、实际编译和模块链接结果，失败保留原始诊断。
 - `kernelsu-builtin-probe`：将同一固定官方版本通过可审查的 UML 适配内建到内核，
-  保留 Manager、应用策略、SELinux 与 preinit，并审计真实对象和最终链接代码。
+  明确保持 `CONFIG_MODULES=n`，保留 Manager、应用策略、SELinux 与 preinit，并审计
+  真实对象和最终链接代码。
 
-这些 profile 都不是已经支持 KernelSU 的成品。模块实验通过后还需适配
-官方 KernelSU 的 UML 系统调用、寄存器和 hook，并验证 iOS 上的可执行模块内存。
-一次编译成功不代表模块已加载、Manager 已识别，或 root 已获授权。
+这些 profile 都不是可安装的 KernelSU 成品。内建 profile 已包含官方源码的 UML 适配，
+但静态链接证据不代表内核能启动、Manager 能识别、授权策略能正确授予/撤销，或 iOS
+签名内存权限可用；模块 profile 的 `.ko` 编译也不代表模块已能加载。
 
 CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖准备、源码回放
-和内核构建入口；不使用 Ubuntu x86_64 UML 内核代替 Darwin 内核。实验入口只对
-`CONFIG_MODULES` 放开构建限制，其他 Android 配置检查仍生效，正式发布校验不改。
+和内核构建入口；不使用 Ubuntu x86_64 UML 内核代替 Darwin 内核。只有显式的模块探测
+profiles 对 `CONFIG_MODULES` 放开限制；内建 KernelSU profile 保留 Android 禁止项检查
+并要求 `CONFIG_MODULES=n`。正式发布校验不改。
 宿主工具、源码回放和内核编译是独立、有超时限制的 CI 步骤，便于定位失败阶段。
 
 `build-report.json` 分别记录编译结果和未运行的验证项目。失败的构建保留诊断工件，

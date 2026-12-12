@@ -7,6 +7,8 @@ set -euo pipefail
 : "${OUTPUT_ROOT:?set OUTPUT_ROOT to the diagnostic output directory}"
 PROFILE=${1:-module-probe}
 case "$PROFILE" in baseline|module-probe|kprobe-probe|kernelsu-compile-probe|kernelsu-builtin-probe) ;; *) echo "unsupported profile: $PROFILE" >&2; exit 2 ;; esac
+MODULE_PROBE=0
+case "$PROFILE" in module-probe|kprobe-probe|kernelsu-compile-probe) MODULE_PROBE=1 ;; esac
 KPROBES=0
 case "$PROFILE" in kprobe-probe|kernelsu-compile-probe|kernelsu-builtin-probe) KPROBES=1 ;; esac
 PHASE=${2:-all}
@@ -54,12 +56,12 @@ fi
 if [ "$PHASE" = all ] || [ "$PHASE" = kernel ]; then
     stage android-kernel-build
     arguments=(--product android --slice arm64 --build "$KERNEL_VOLUME/build-android" --jobs 3)
-    if [ "$PROFILE" != baseline ]; then arguments+=(--module-probe); fi
+    if [ "$MODULE_PROBE" = 1 ]; then arguments+=(--module-probe); fi
     if [ "$KPROBES" = 1 ]; then arguments+=(--kprobe-probe); fi
     if [ "$PROFILE" = kernelsu-builtin-probe ]; then arguments+=(--kernelsu-builtin-probe); fi
     bash kernel/mainline-6.18/build/build-kernel.sh "${arguments[@]}"
 
-    if [ "$PROFILE" != baseline ]; then
+    if [ "$MODULE_PROBE" = 1 ]; then
         stage module-relocation-link-audit
         arguments=()
         if [ "$KPROBES" = 1 ]; then arguments+=(--kprobes); fi

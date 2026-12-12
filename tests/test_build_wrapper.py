@@ -187,7 +187,12 @@ python3() {
         result = self.run_wrapper(profile="kernelsu-builtin-probe")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("official-topic", self.calls())
-        self.assertIn("--kernelsu-builtin-probe", next(c for c in self.calls() if c.startswith("kernel ")))
+        kernel_call = next(c for c in self.calls() if c.startswith("kernel "))
+        self.assertIn("--kernelsu-builtin-probe", kernel_call)
+        self.assertIn("--kprobe-probe", kernel_call)
+        self.assertNotIn("--module-probe", kernel_call)
+        self.assertNotIn("audit --kprobes", self.calls())
+        self.assertEqual(self.calls()[-2:], ["kprobe-audit", "kernelsu-builtin-audit"])
         self.assertEqual(self.calls()[-1], "kernelsu-builtin-audit")
         self.assertEqual(self.stage(), "compile-complete")
 

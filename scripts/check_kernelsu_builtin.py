@@ -61,9 +61,13 @@ def audit(work: Path, volume: Path):
     for name, digest in topic["integrated_files_sha256"].items():
         require(hashlib.sha256((source / "drivers/kernelsu" / name).read_bytes()).hexdigest() == digest,
                 "integrated KernelSU source changed: " + name)
-    config = dict(re.findall(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", (build / ".config").read_text(), re.M))
+    config_text = (build / ".config").read_text()
+    config = dict(re.findall(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", config_text, re.M))
     for name in ("KSU", "KPROBES", "KRETPROBES", "EXT4_FS", "SECURITY_SELINUX", "FTRACE_SYSCALLS"):
         require(config.get("CONFIG_" + name) == "y", "missing builtin config: " + name)
+    require("# CONFIG_MODULES is not set" in config_text.splitlines()
+            and config.get("CONFIG_MODULES") not in ("y", "m"),
+            "builtin KernelSU profile requires CONFIG_MODULES=n")
     for name in ("KSU_DEBUG", "KSU_DISABLE_MANAGER", "KSU_DISABLE_POLICY"):
         require(config.get("CONFIG_" + name) not in ("y", "m"), "unsafe test config: " + name)
     kernel = build / "vmlinux"
@@ -94,6 +98,7 @@ def audit(work: Path, volume: Path):
     runner = (build / "drivers/kernelsu/preinit/runner.elf").read_bytes()
     Elf(runner, expected_type=2)
     return {"schema": 1, "status": "passed", "mode": "official-pinned-with-UML-adaptation-builtin",
+            "linux_module_loader": "disabled",
             "source_commit": topic["commit"], "upstream_version": topic["upstream_version"],
             "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
             "config_sha256": hashlib.sha256((build / ".config").read_bytes()).hexdigest(),

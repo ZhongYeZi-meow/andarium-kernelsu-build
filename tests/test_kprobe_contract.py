@@ -18,7 +18,8 @@ from prepare_sources import ROOT
 
 CONFIG = "".join("CONFIG_" + name + "=y\n" for name in (
     "UML", "UML_ARM64", "UML_ARM64_KPROBES", "HAVE_KPROBES", "HAVE_KRETPROBES",
-    "KPROBES", "KRETPROBES", "KALLSYMS", "KALLSYMS_ALL", "MODULES", "SECURITY_SELINUX"))
+    "KPROBES", "KRETPROBES", "KALLSYMS", "KALLSYMS_ALL", "SECURITY_SELINUX"))
+CONFIG_NO_MODULES = CONFIG + "# CONFIG_MODULES is not set\n"
 TEST_NAMES = ("uml-kprobe-state-and-decoder", "uml-kprobe-darwin-real-brk")
 
 
@@ -68,6 +69,9 @@ class KprobeLink(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["linux_probe_execution"], "not-run")
         self.assertEqual(result["ios_signed_text"], "not-tested")
+
+    def test_kprobe_backend_does_not_require_linux_module_loader(self):
+        self.assertEqual(audit(fixture(), CONFIG)["status"], "passed")
 
     def test_every_backend_and_generic_entry_is_required(self):
         for name in FUNCTIONS:
@@ -122,12 +126,12 @@ class KprobeReport(unittest.TestCase):
         (self.build / "module-probe").mkdir(parents=True)
         kernel = fixture()
         (self.build / "vmlinux").write_bytes(kernel)
-        (self.build / ".config").write_text(CONFIG, newline="\n")
+        (self.build / ".config").write_text(CONFIG_NO_MODULES, newline="\n")
         module = bytearray(kernel)
         struct.pack_into("<H", module, 16, 1)
         (self.build / "module-probe/kernarium_module_probe.ko").write_bytes(module)
         self.write_json("module-link-audit.json", {"status": "passed", "kernel_sha256": hashlib.sha256(kernel).hexdigest()})
-        self.write_json("kprobe-link-audit.json", audit(kernel, CONFIG))
+        self.write_json("kprobe-link-audit.json", audit(kernel, CONFIG_NO_MODULES))
         self.junit()
 
     def write_json(self, name, value):
@@ -188,17 +192,41 @@ class KprobeReport(unittest.TestCase):
         self.assertNotIn("experimental-kernelsu.ko", self.result()["inventory"])
 
     def test_builtin_kernelsu_needs_audit_bound_to_kernel_and_config(self):
+        (self.build / "module-probe/kernarium_module_probe.ko").unlink()
+        (self.output / "module-link-audit.json").unlink()
         with self.assertRaises(SystemExit):
             self.report(profile="kernelsu-builtin-probe")
         self.assertEqual(self.result()["kernelsu_compilation"], "failed")
         self.assertNotIn("experimental-vmlinux", self.result()["inventory"])
         self.write_json("kernelsu-builtin-audit.json", {
             "status": "passed", "kernel_sha256": hashlib.sha256((self.build / "vmlinux").read_bytes()).hexdigest(),
+            "linux_module_loader": "disabled",
             "config_sha256": hashlib.sha256((self.build / ".config").read_bytes()).hexdigest()})
         self.report(profile="kernelsu-builtin-probe")
         self.assertEqual(self.result()["kernelsu_compilation"], "passed")
         self.assertEqual(self.result()["kernelsu_manager_and_authorization"], "not-run")
+        self.assertEqual(self.result()["linux_module_loader"], "disabled")
+        self.assertEqual(self.result()["module_relocation_link_audit"], "not-applicable")
+        self.assertFalse(self.result()["probe_elf_present"])
+        self.assertNotIn("kernarium_module_probe.ko", self.result()["inventory"])
         self.assertFalse(self.result()["release_eligible"])
+
+    def test_builtin_kernelsu_rejects_enabled_module_loader(self):
+        config = CONFIG + "CONFIG_MODULES=y\n"
+        (self.build / ".config").write_text(config, newline="\n")
+        kernel = (self.build / "vmlinux").read_bytes()
+        self.write_json("kprobe-link-audit.json", audit(kernel, config))
+        self.write_json("kernelsu-builtin-audit.json", {
+            "status": "passed", "kernel_sha256": hashlib.sha256(kernel).hexdigest(),
+            "linux_module_loader": "disabled",
+            "config_sha256": hashlib.sha256(config.encode()).hexdigest()})
+        (self.build / "module-probe/kernarium_module_probe.ko").unlink()
+        (self.output / "module-link-audit.json").unlink()
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-builtin-probe")
+        self.assertEqual(self.result()["linux_module_loader"], "enabled")
+        self.assertEqual(self.result()["kernelsu_config_policy"], "failed")
+        self.assertEqual(self.result()["compilation"], "failed")
 
 
 if __name__ == "__main__":
