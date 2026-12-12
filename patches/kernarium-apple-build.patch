@@ -1,13 +1,14 @@
 diff --git a/dependencies/build-apple-gpu.sh b/dependencies/build-apple-gpu.sh
-index ef9c296..04f6be5 100755
+index ef9c296..4b3927d 100755
 --- a/dependencies/build-apple-gpu.sh
 +++ b/dependencies/build-apple-gpu.sh
-@@ -308,15 +308,17 @@ else
+@@ -308,15 +308,18 @@ else
  	MESA_MACHINE_ARGS=
  fi
  
 +# Flex 2.7 emits _POSIX_C_SOURCE. Keep the Apple SDK's endian and extension
-+# declarations visible when compiling its generated Mesa lexers.
++# declarations visible when compiling its generated Mesa lexers. The shipped
++# libraries require DWARF for the dSYMs even with Release optimization.
  cat > "$EPOXY_CROSS" <<EOF
  [properties]
  needs_exe_wrapper = true
@@ -17,14 +18,14 @@ index ef9c296..04f6be5 100755
 -cpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-I$STAGE/include']
 -objc_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-I$STAGE/include']
 -objcpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-I$STAGE/include']
-+c_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-I$STAGE/include']
-+cpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-I$STAGE/include']
-+objc_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-I$STAGE/include']
-+objcpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-I$STAGE/include']
++c_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-g', '-I$STAGE/include']
++cpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-g', '-I$STAGE/include']
++objc_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-g', '-I$STAGE/include']
++objcpp_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-D_DARWIN_C_SOURCE', '-g', '-I$STAGE/include']
  c_link_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-L$STAGE/lib'$OBJC_RUNTIME_LINK]
  cpp_link_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-L$STAGE/lib'$OBJC_RUNTIME_LINK]
  objc_link_args = ['-arch', 'arm64', '-target', '$TARGET', '-isysroot', '$SDK_ROOT', '-L$STAGE/lib'$OBJC_RUNTIME_LINK]
-@@ -455,7 +457,9 @@ mesa_setup()
+@@ -455,7 +458,9 @@ mesa_setup()
  MESA_BUILD="$BUILDS/Mesa"
  MESA_PKG_CONFIG="$BUILDS/empty-mesa-pkgconfig"
  mkdir -p -- "$MESA_PKG_CONFIG"
