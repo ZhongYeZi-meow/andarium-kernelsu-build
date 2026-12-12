@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Cross-assemble the native trampoline without needing a macOS SDK."""
 from pathlib import Path
+import hashlib
+import json
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +14,55 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NativeTrampoline(unittest.TestCase):
+    def test_elf_trampoline_with_pinned_linux_linkage_headers(self):
+        clang = shutil.which("clang")
+        if not clang:
+            self.skipTest("Clang is unavailable")
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            from check_module_backend import Elf
+        finally:
+            sys.path.pop(0)
+        fixture = json.loads((ROOT / "tests/fixtures/kprobe-linkage-context.json").read_text())
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            for name, meta in fixture["inputs"].items():
+                data = meta["text"].encode()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), meta["sha256"])
+                self.assertEqual(hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(), meta["blob"])
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            port = ROOT / "topics/arm64-uml-kprobes/arch/arm64/um"
+            output = source / "trampoline.o"
+            # This is the real Linux linkage include graph, with the UML
+            # subarchitecture before native arm64 just as Kbuild orders them.
+            reply = subprocess.run(
+                [clang, "--target=aarch64-linux-gnu", "-c", "-nostdinc",
+                 "-D__ASSEMBLY__", "-D__KERNEL__", "-DCONFIG_UML_ARM64=1",
+                 "-DCONFIG_64BIT=1", "-DCONFIG_FUNCTION_ALIGNMENT=0",
+                 "-I" + str(source / "include"), "-I" + str(port),
+                 "-I" + str(source / "arch/arm64/include"),
+                 str(port / "kprobes-trampoline.S"), "-o", str(output)],
+                check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(reply.returncode, 0, reply.stdout + reply.stderr)
+            elf = Elf(output.read_bytes(), expected_type=1)
+        for name, kind, words in (("__kretprobe_trampoline", 0, (0xd42000c0,)),
+                                 ("uml_kprobe_sync_core", 2, (0xd5033fdf, 0xd65f03c0))):
+            matches = [s for s in elf.symbols() if s["name"] == name]
+            self.assertEqual(len(matches), 1)
+            symbol = matches[0]
+            self.assertEqual((symbol["binding"], symbol["type"], symbol["size"]), (1, kind, 4 * len(words)))
+            section = elf.sections[symbol["section_index"]]
+            self.assertEqual(section["name"], ".kprobes.text")
+            self.assertEqual(section["flags"] & 6, 6)
+            offset = symbol["value"] - section["address"]
+            self.assertGreaterEqual(offset, 0)
+            self.assertLessEqual(offset + symbol["size"], section["size"])
+            self.assertEqual(elf.contents(symbol["section_index"])[offset:offset + symbol["size"]],
+                             struct.pack("<" + "I" * len(words), *words))
+
     def test_macho_labels_are_definitions_bound_to_real_instructions(self):
         clang = shutil.which("clang")
         if not clang:

@@ -14,9 +14,9 @@
 #include <uml-kprobes.h>
 
 #ifdef __ELF__
-#define KP_TEXT __attribute__((section(".kprobes.text"), noinline))
+#define KP_TEXT __attribute__((__section__(".kprobes.text"), __noinline__))
 #else
-#define KP_TEXT __attribute__((noinline))
+#define KP_TEXT __attribute__((__noinline__))
 #endif
 
 static size_t KP_TEXT code_page_size(void)
