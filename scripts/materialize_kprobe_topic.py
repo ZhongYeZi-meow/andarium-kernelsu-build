@@ -44,6 +44,13 @@ config MMU
          "obj-$(CONFIG_SMP) += smp.o\nobj-$(CONFIG_KPROBES) += kprobes.o\n")
     edit(name, "CFLAGS_main.o += -Wno-frame-larger-than\n",
          "USER_OBJS += kprobes.o\n\nCFLAGS_main.o += -Wno-frame-larger-than\n")
+    name = "arch/um/include/asm/Kbuild"
+    edit(name, "generic-y += kprobes.h\n", '''# The generated asm directory precedes the subarchitecture's UML headers.
+# HEADER_ARCH is exported to Makefile.asm-headers without requiring auto.conf.
+ifneq ($(HEADER_ARCH),arm64)
+generic-y += kprobes.h
+endif
+''')
     name = "arch/um/include/asm/ptrace-generic.h"
     edit(name, "#define instruction_pointer(regs) PT_REGS_IP(regs)\n",
          "#define instruction_pointer(regs) PT_REGS_IP(regs)\n"
@@ -114,6 +121,7 @@ extern void arch_disarm_kprobe(struct kprobe *p);
 
 EDITED = (
     "arch/arm64/um/Makefile", "arch/um/Kconfig", "arch/um/os-Darwin/Makefile",
+    "arch/um/include/asm/Kbuild",
     "arch/um/include/asm/ptrace-generic.h", "arch/um/kernel/uml.lds.S",
     "arch/um/os-Darwin/signal.c", "include/linux/kprobes.h", "kernel/kprobes.c",
 )

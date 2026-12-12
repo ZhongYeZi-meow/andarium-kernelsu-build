@@ -3,6 +3,8 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +62,34 @@ class KprobeTopic(unittest.TestCase):
         with self.assertRaises(ValueError):
             topic.materialize_topic(self.source)
         self.assertEqual(before, self.snapshot())
+
+    def test_bad_header_kbuild_does_not_partially_write(self):
+        path = self.source / "arch/um/include/asm/Kbuild"
+        path.write_bytes(path.read_bytes().replace(b"generic-y += kprobes.h\n", b""))
+        before = self.snapshot()
+        with self.assertRaises(ValueError):
+            topic.materialize_topic(self.source)
+        self.assertEqual(before, self.snapshot())
+
+    def test_header_selection_preserves_other_uml_subarchitectures(self):
+        make = shutil.which("gmake") or shutil.which("make")
+        if not make:
+            self.skipTest("GNU Make is unavailable")
+        topic.materialize_topic(self.source)
+        # HEADER_ARCH is exported by arch/um/Makefile even when auto.conf is
+        # not loaded by Makefile.asm-headers. Its generated include directory
+        # precedes arch/arm64/um, so a generic wrapper would hide our header.
+        makefile = self.source / "headers.mk"
+        makefile.write_text("include arch/um/include/asm/Kbuild\n"
+                            "all:\n\t@echo $(generic-y)\n", encoding="utf-8")
+        for arch in ("arm64", "x86", ""):
+            with self.subTest(header_arch=arch):
+                reply = subprocess.run(
+                    [make, "--no-print-directory", "-rR", "-f", makefile.name,
+                     "HEADER_ARCH=" + arch], cwd=self.source, check=True,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual("kprobes.h" in reply.stdout.split(), arch != "arm64")
 
     def test_symlink_input_cannot_write_outside_subset(self):
         path = self.source / topic.EDITED[-1]
