@@ -114,12 +114,17 @@ class Syscalls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "kernel.h").write_text(HEADER)
-            for name in ("linux/compat.h", "linux/errno.h", "linux/mutex.h", "linux/sched.h",
+            for name in ("linux/compat.h", "linux/mutex.h", "linux/sched.h",
                          "linux/string.h", "asm/ptrace.h", "asm/syscall.h", "asm/unistd.h",
                          "hook/syscall_hook.h", "hook/patch_memory.h"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#include "kernel.h"\n')
+            # glibc's errno.h itself includes linux/errno.h. A test wrapper
+            # must forward that include instead of recursing into kernel.h.
+            (root / "linux/errno.h").write_text(
+                "#ifdef __linux__\n#include_next <linux/errno.h>\n"
+                "#else\n#include <errno.h>\n#endif\n")
             (root / "asm/syscall_table_64.h").write_text("__SYSCALL(0, sys0)\n__SYSCALL(1, sys1)\n__SYSCALL(2, sys2)\n")
             (root / "test.c").write_text(HARNESS)
             source = ROOT / "topics/official-kernelsu-uml/kernel/hook/uml/syscall_hook.c"
