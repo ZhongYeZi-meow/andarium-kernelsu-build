@@ -54,7 +54,7 @@ def kprobe_inputs() -> dict[str, str]:
             for path in paths if path.is_file() and not path.is_symlink()}
 
 
-def prepare(work: Path, kernelsu_build: bool = False) -> None:
+def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False) -> None:
     pins = load_pins(ROOT / "sources.lock.json")
     work.mkdir(parents=True, exist_ok=True)
     for name in REPOSITORIES:
@@ -85,6 +85,10 @@ def prepare(work: Path, kernelsu_build: bool = False) -> None:
     patch = ROOT / "patches" / "kernarium-module-probe.patch"
     git(work / "kernarium", "apply", "--check", str(patch))
     git(work / "kernarium", "apply", str(patch))
+    if apple_build:
+        apple_patch = ROOT / "patches/kernarium-apple-build.patch"
+        git(work / "kernarium", "apply", "--check", str(apple_patch))
+        git(work / "kernarium", "apply", str(apple_patch))
     git(work / "kernarium", "diff", "--check")
     receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
                "module_relocation_topic": {"applied": False, "inputs": topic_inputs()},
@@ -93,6 +97,8 @@ def prepare(work: Path, kernelsu_build: bool = False) -> None:
     receipt["kernelsu_topic"] = {"applied": False, "inputs": kernelsu_inputs()}
     if history is not None:
         receipt["kernelsu_history"] = history
+    if apple_build:
+        receipt["apple_build_patch_sha256"] = hashlib.sha256(apple_patch.read_bytes()).hexdigest()
     (work / "source-receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
     )
@@ -103,5 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--kernelsu-build", action="store_true",
                         help="prepare complete pinned history for upstream Kbuild versioning")
+    parser.add_argument("--apple-build", action="store_true",
+                        help="apply Apple dependency build fixes independently of the kernel overlay")
     args = parser.parse_args()
-    prepare(args.work.resolve(), args.kernelsu_build)
+    prepare(args.work.resolve(), args.kernelsu_build, args.apple_build)

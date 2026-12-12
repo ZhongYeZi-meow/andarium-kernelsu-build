@@ -72,7 +72,7 @@ jobs:
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Prepare pinned application sources
         timeout-minutes: 15
-        run: python3 scripts/prepare_sources.py --work "$WORK_ROOT"
+        run: python3 scripts/prepare_sources.py --work "$WORK_ROOT" --apple-build
       - name: Validate Xcode can read the application project
         timeout-minutes: 5
         run: |
@@ -99,7 +99,7 @@ jobs:
           path: |
             ${{ env.WORK_ROOT }}/kernarium/.build/dependencies
             ${{ env.WORK_ROOT }}/kernarium/.build/dependency-cache
-          key: apple-${{ matrix.platform }}-xcode27-${{ hashFiles('sources.lock.json') }}-v1
+          key: apple-${{ matrix.platform }}-xcode27-${{ hashFiles('sources.lock.json', 'patches/kernarium-apple-build.patch') }}-v1
       - name: Build source-verified network and graphics dependencies
         id: dependencies
         timeout-minutes: 180

@@ -1,0 +1,15 @@
+diff --git a/dependencies/build-apple-gpu.sh b/dependencies/build-apple-gpu.sh
+index ef9c296..3137dc9 100755
+--- a/dependencies/build-apple-gpu.sh
++++ b/dependencies/build-apple-gpu.sh
+@@ -455,7 +455,9 @@ mesa_setup()
+ MESA_BUILD="$BUILDS/Mesa"
+ MESA_PKG_CONFIG="$BUILDS/empty-mesa-pkgconfig"
+ mkdir -p -- "$MESA_PKG_CONFIG"
+-MESA_TOOL_PATH="$(dirname -- "$PYTHON"):$(dirname -- "$MESON"):$(dirname -- "$NINJA"):$APPLE_GPU_TOOL_PATH"
++# Keep the parser generators selected above after clearing the environment.
++# In particular, Apple's bundled Bison is too old for Mesa's grammar.
++MESA_TOOL_PATH="$(dirname -- "$BISON"):$(dirname -- "$FLEX"):$(dirname -- "$PYTHON"):$(dirname -- "$MESON"):$(dirname -- "$NINJA"):$APPLE_GPU_TOOL_PATH"
+ VENUS_PROTOCOL_GENERATED_SHA256=
+ if [ "$SOFTWARE" -eq 0 ]; then
+ 	# The protocol producer runs out of tree against authenticated source, so
