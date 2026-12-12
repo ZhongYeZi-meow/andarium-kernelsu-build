@@ -56,7 +56,7 @@ index 389f745..3f2568c 100644
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index 3092a40..519b28e 100755
+index 3092a40..2ef0788 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
 @@ -25,7 +25,7 @@ usage()
@@ -110,7 +110,7 @@ index 3092a40..519b28e 100755
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -272,18 +286,29 @@ fi
+@@ -272,18 +286,34 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
@@ -122,6 +122,11 @@ index 3092a40..519b28e 100755
  run_make olddefconfig
  uml_kernel_config_verify "$BUILD_DIR/.config" "$@" ||
  	fail "kernel configuration does not match its fragments"
++if [ "$MODULE_PROBE" -eq 1 ]; then
++	if grep -E '^CONFIG_[A-Z0-9_]+=m$' "$BUILD_DIR/.config" >&2; then
++		fail "module-probe requires product features built-in, not in-tree modules"
++	fi
++fi
  if [ "$PRODUCT" = android ]; then
 +	forbidden_options="$CONFIG_DIR/android-forbidden-options.txt"
 +	if [ "$MODULE_PROBE" -eq 1 ]; then
@@ -141,7 +146,7 @@ index 3092a40..519b28e 100755
  		fail "the Android kernel configuration violates its product policy"
  fi
  run_make -j"$UML_KERNEL_JOBS"
-@@ -296,4 +321,13 @@ if [ "$(uname -s)" = Darwin ]; then
+@@ -296,4 +326,13 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -157,16 +162,24 @@ index 3092a40..519b28e 100755
  printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
 diff --git a/kernel/mainline-6.18/config/module-probe.fragment b/kernel/mainline-6.18/config/module-probe.fragment
 new file mode 100644
-index 0000000..914ee73
+index 0000000..7a0fdfb
 --- /dev/null
 +++ b/kernel/mainline-6.18/config/module-probe.fragment
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,14 @@
 +# SPDX-License-Identifier: GPL-2.0-or-later
 +# Experimental module-loader qualification; never an accepted release profile.
 +CONFIG_MODULES=y
 +CONFIG_MODULE_UNLOAD=y
 +# CONFIG_MODULE_FORCE_LOAD is not set
 +# CONFIG_MODULE_FORCE_UNLOAD is not set
++# Preserve the product's built-in features when MODULES makes their Kconfig
++# defaults tristate again. Only the external execution probe is a module.
++CONFIG_TCP_CONG_BIC=y
++CONFIG_TCP_CONG_WESTWOOD=y
++CONFIG_TCP_CONG_HTCP=y
++CONFIG_IP_NF_MANGLE=y
++CONFIG_IP6_NF_MANGLE=y
++CONFIG_HW_RANDOM=y
 diff --git a/kernel/mainline-6.18/modules/probe/Kbuild b/kernel/mainline-6.18/modules/probe/Kbuild
 new file mode 100644
 index 0000000..1f3a902
@@ -177,10 +190,10 @@ index 0000000..1f3a902
 +obj-m += kernarium_module_probe.o
 diff --git a/kernel/mainline-6.18/modules/probe/README.md b/kernel/mainline-6.18/modules/probe/README.md
 new file mode 100644
-index 0000000..b79d4bb
+index 0000000..b8ba752
 --- /dev/null
 +++ b/kernel/mainline-6.18/modules/probe/README.md
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,14 @@
 +# Module execution probe
 +
 +This external module qualifies the Android experimental module loader. Its
@@ -193,6 +206,8 @@ index 0000000..b79d4bb
 +and out-of-tree module build. Neither compiling the module nor enabling
 +`CONFIG_MODULES` establishes that executable module memory works on iOS.
 +KernelSU and its hooks need separate qualification after this probe runs.
++The experimental profile keeps product features built-in and rejects any
++in-tree `=m` setting; only this external module qualifies the loader.
 diff --git a/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
 new file mode 100644
 index 0000000..66d813e
