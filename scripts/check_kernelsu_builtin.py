@@ -25,6 +25,32 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def initcall_targets(elf, begin: int, end: int):
+    require(end > begin and (end - begin) % 8 == 0, "unexpected initcall geometry")
+    sections = [s for s in elf.sections if s["kind"] != 8
+                and s["address"] <= begin < end <= s["address"] + s["size"]]
+    require(len(sections) == 1 and sections[0]["flags"] & 2, "initcall array is outside allocated data")
+    section = sections[0]
+    offset = section["offset"] + begin - section["address"]
+    targets = [word[0] for word in struct.iter_unpack("<Q", elf.bounded(offset, end - begin))]
+    relocated = set()
+    # The ET_DYN kernel stores zero pointer slots and R_AARCH64_RELATIVE
+    # addends. Check the image the loader will form, without inventing symbols.
+    for index, section in enumerate(elf.sections):
+        if section["kind"] != 4:
+            continue
+        require(section["entry_size"] == 24 and section["size"] % 24 == 0, "invalid kernel RELA")
+        for address, info, addend in struct.iter_unpack("<QQq", elf.contents(index)):
+            if not begin <= address < end:
+                continue
+            require((address - begin) % 8 == 0 and address not in relocated,
+                    "duplicate or unaligned initcall relocation")
+            require(info == 1027, "unexpected initcall relocation; expected R_AARCH64_RELATIVE")
+            targets[(address - begin) // 8] = addend
+            relocated.add(address)
+    return targets
+
+
 def audit(work: Path, volume: Path):
     source = volume / "linux"
     build = volume / "build-android"
@@ -58,14 +84,7 @@ def audit(work: Path, volume: Path):
     init_end = [s for s in symbols if s["name"] == "__initcall_end"]
     require(len(init_begin) == len(init_end) == 1, "missing initcall bounds")
     begin, end = init_begin[0]["value"], init_end[0]["value"]
-    require(end > begin and (end - begin) % 8 == 0, "unexpected initcall geometry")
-    table_sections = [s for s in elf.sections if s["kind"] != 8
-                      and s["address"] <= begin < end <= s["address"] + s["size"]]
-    require(len(table_sections) == 1, "initcall array is outside allocated data")
-    table_section = table_sections[0]
-    require(table_section["flags"] & 2, "initcall array is not allocated")
-    offset = table_section["offset"] + begin - table_section["address"]
-    initcalls = [word[0] for word in struct.iter_unpack("<Q", elf.bounded(offset, end - begin))]
+    initcalls = initcall_targets(elf, begin, end)
     require(definitions["kernelsu_init"]["value"] in initcalls, "KernelSU is linked but not registered as an initcall")
     objects = {}
     for name in OBJECTS:

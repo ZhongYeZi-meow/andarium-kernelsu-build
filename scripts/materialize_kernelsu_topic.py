@@ -132,6 +132,11 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
     for name in result:
         if name.endswith((".c", ".h")) and not name.startswith("preinit/runner/nolibc/"):
             result[name] = result[name].replace('#include "arch.h"', '#include "include/arch.h"')
+    # The canonical Linux topic exporter rejects these upstream trailing
+    # spaces. Record the byte changes in the same adaptation inventory.
+    for name in ("build-all-x64.sh", "supercall/dispatch.c"):
+        if name in result:
+            result[name] = "\n".join(line.rstrip(" \t") for line in result[name].split("\n"))
     for path in sorted((PAYLOAD / "kernel").rglob("*")):
         if path.is_file():
             name = path.relative_to(PAYLOAD / "kernel").as_posix()
