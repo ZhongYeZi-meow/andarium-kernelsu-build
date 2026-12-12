@@ -55,8 +55,9 @@ endif
     edit(name, "#define instruction_pointer(regs) PT_REGS_IP(regs)\n",
          "#define instruction_pointer(regs) PT_REGS_IP(regs)\n"
          "#define instruction_pointer_set(regs, value) (PT_REGS_IP(regs) = (value))\n")
-    name = "arch/um/kernel/uml.lds.S"
-    edit(name, "    IRQENTRY_TEXT\n", "    KPROBES_TEXT\n    IRQENTRY_TEXT\n")
+    # Darwin uses dyn.lds.S; static UML links select uml.lds.S instead.
+    for name in ("arch/um/kernel/uml.lds.S", "arch/um/kernel/dyn.lds.S"):
+        edit(name, "    IRQENTRY_TEXT\n", "    KPROBES_TEXT\n    IRQENTRY_TEXT\n")
     name = "arch/um/os-Darwin/signal.c"
     edit(name, '#include "irq.h"\n', '''#include "irq.h"
 #ifdef CONFIG_KPROBES
@@ -122,7 +123,7 @@ extern void arch_disarm_kprobe(struct kprobe *p);
 EDITED = (
     "arch/arm64/um/Makefile", "arch/um/Kconfig", "arch/um/os-Darwin/Makefile",
     "arch/um/include/asm/Kbuild",
-    "arch/um/include/asm/ptrace-generic.h", "arch/um/kernel/uml.lds.S",
+    "arch/um/include/asm/ptrace-generic.h", "arch/um/kernel/uml.lds.S", "arch/um/kernel/dyn.lds.S",
     "arch/um/os-Darwin/signal.c", "include/linux/kprobes.h", "kernel/kprobes.c",
 )
 

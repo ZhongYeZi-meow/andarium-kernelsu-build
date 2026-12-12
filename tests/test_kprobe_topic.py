@@ -56,12 +56,15 @@ class KprobeTopic(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_duplicate_context_rejected_without_writes(self):
-        path = self.source / "arch/um/kernel/uml.lds.S"
-        path.write_bytes(path.read_bytes() + b"    IRQENTRY_TEXT\n")
-        before = self.snapshot()
-        with self.assertRaises(ValueError):
-            topic.materialize_topic(self.source)
-        self.assertEqual(before, self.snapshot())
+        for name in ("arch/um/kernel/uml.lds.S", "arch/um/kernel/dyn.lds.S"):
+            with self.subTest(linker_script=name):
+                path = self.source / name
+                path.write_bytes(self.original[name] + b"    IRQENTRY_TEXT\n")
+                before = self.snapshot()
+                with self.assertRaises(ValueError):
+                    topic.materialize_topic(self.source)
+                self.assertEqual(before, self.snapshot())
+                path.write_bytes(self.original[name])
 
     def test_bad_header_kbuild_does_not_partially_write(self):
         path = self.source / "arch/um/include/asm/Kbuild"
