@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Exercise shell orchestration with mocks, not a kernel build or execution."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BASH = os.environ.get("CI_TEST_BASH") or shutil.which("bash")
+
+
+def shell_path(path):
+    value = path.resolve().as_posix()
+    if os.name == "nt" and len(path.drive) == 2:
+        return "/" + value[0].lower() + value[2:]
+    return value
+
+
+@unittest.skipUnless(BASH, "Bash is required for shell orchestration tests")
+class BuildWrapper(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(prefix="build-wrapper-")
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        self.work = self.root / "sources"
+        self.kernarium = self.work / "kernarium"
+        self.volume = self.root / "volume"
+        self.volume.mkdir()
+        self.output = self.root / "output"
+        self.trace = self.root / "trace.txt"
+        self.write("dependencies/prepare.sh", 'printf "deps %s\\n" "$*" >> "$TRACE"\n')
+        self.write("dependencies/build-kernel-host-tools.sh", 'echo host >> "$TRACE"\n')
+        self.write("kernel/mainline-6.18/scripts/prepare-source.sh", """
+IFS= read -r configured < kernel/mainline-6.18/source-location.conf
+test "$configured" = "UML_KERNEL_SOURCE_DIR=$KERNEL_VOLUME/linux" || exit 51
+case "$configured" in UML_KERNEL_SOURCE_DIR=/*) ;; *) exit 52 ;; esac
+printf 'source %s\\n' "$*" >> "$TRACE"
+""")
+        self.write("kernel/mainline-6.18/build/build-kernel.sh", """
+printf 'kernel %s\\n' "$*" >> "$TRACE"
+if [ "${FAIL_KERNEL:-0}" = 1 ]; then exit 23; fi
+""")
+        mock = self.root / "mock-platform.sh"
+        mock.write_text("""uname() {
+    case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) return 2 ;; esac
+}
+""", encoding="utf-8", newline="\n")
+        self.env = dict(os.environ, WORK_ROOT=shell_path(self.work),
+                        KERNEL_VOLUME=shell_path(self.volume),
+                        OUTPUT_ROOT=shell_path(self.output),
+                        TRACE=shell_path(self.trace), BASH_ENV=shell_path(mock))
+
+    def write(self, relative, body):
+        path = self.kernarium / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/bash\nset -eu\n" + body, encoding="utf-8", newline="\n")
+
+    def run_wrapper(self, profile="module-probe", phase="all"):
+        return subprocess.run([BASH, shell_path(ROOT / "scripts/build-darwin.sh"),
+                               profile, phase], env=self.env, capture_output=True,
+                              text=True, timeout=20, stdin=subprocess.DEVNULL)
+
+    def calls(self):
+        return self.trace.read_text(encoding="utf-8").splitlines() if self.trace.exists() else []
+
+    def stage(self):
+        return (self.output / "stage.txt").read_text(encoding="utf-8").strip()
+
+    def test_source_location_is_unquoted_and_verified(self):
+        result = self.run_wrapper(phase="source")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.kernarium / "kernel/mainline-6.18/source-location.conf"
+        self.assertEqual(config.read_text(encoding="utf-8"),
+                         "UML_KERNEL_SOURCE_DIR=" + shell_path(self.volume) + "/linux\n")
+        self.assertEqual(self.calls(), ["source ", "source --verify --no-fetch"])
+        self.assertEqual(self.stage(), "kernel-source-replay")
+
+    def test_host_phase_does_not_replay_or_compile_kernel(self):
+        result = self.run_wrapper(phase="host-tools")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["deps --product kernel-host-tools",
+                         "deps --archive-manifest dependencies/kernel-host-tools/archives.tsv", "host"])
+        self.assertEqual(self.stage(), "host-tools-build")
+
+    def test_module_profile_passes_explicit_probe_flag(self):
+        result = self.run_wrapper(phase="kernel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("--product android --slice arm64", self.calls()[0])
+        self.assertTrue(self.calls()[0].endswith("--jobs 3 --module-probe"))
+        self.assertEqual(self.stage(), "compile-complete")
+
+    def test_baseline_does_not_enable_module_probe(self):
+        result = self.run_wrapper(profile="baseline", phase="kernel")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--module-probe", self.calls()[0])
+
+    def test_failed_producer_cannot_reach_compile_complete(self):
+        self.env["FAIL_KERNEL"] = "1"
+        result = self.run_wrapper(phase="kernel")
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(self.stage(), "android-kernel-build")
+
+    def test_default_all_preserves_phase_order(self):
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line.split()[0] for line in self.calls()],
+                         ["deps", "deps", "host", "source", "source", "kernel"])
+        self.assertEqual(self.stage(), "compile-complete")
+
+    def test_unknown_phase_is_rejected_before_side_effects(self):
+        result = self.run_wrapper(phase="invalid")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

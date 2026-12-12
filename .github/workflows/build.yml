@@ -91,12 +91,25 @@ jobs:
           hdiutil create -size 40g -fs 'Case-sensitive APFS' -volname kernel-build \
             -type SPARSE "$RUNNER_TEMP/kernel-build.sparseimage"
           hdiutil attach "$RUNNER_TEMP/kernel-build.sparseimage" -mountpoint "$KERNEL_VOLUME"
-      - name: Build actual Darwin Android kernel and selected probe
-        id: build
+      - name: Build verified Darwin host tools
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/build-darwin.sh "$PROFILE" 2>&1 | tee "$OUTPUT_ROOT/build.log"
+          bash scripts/build-darwin.sh "$PROFILE" host-tools 2>&1 | tee "$OUTPUT_ROOT/build.log"
+      - name: Replay and verify fixed Linux source
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-darwin.sh "$PROFILE" source 2>&1 | tee -a "$OUTPUT_ROOT/build.log"
+      - name: Compile actual Darwin Android kernel and selected probe
+        id: build
+        timeout-minutes: 80
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-darwin.sh "$PROFILE" kernel 2>&1 | tee -a "$OUTPUT_ROOT/build.log"
       - name: Collect result without claiming runtime success
         if: always()
         shell: bash

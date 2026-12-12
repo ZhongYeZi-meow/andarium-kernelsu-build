@@ -18,6 +18,7 @@
 CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖准备、源码回放
 和内核构建入口；不使用 Ubuntu x86_64 UML 内核代替 Darwin 内核。实验入口只对
 `CONFIG_MODULES` 放开构建限制，其他 Android 配置检查仍生效，正式发布校验不改。
+宿主工具、源码回放和内核编译是独立、有超时限制的 CI 步骤，便于定位失败阶段。
 
 `build-report.json` 分别记录编译结果和未运行的验证项目。失败的构建保留诊断工件，
 不会通过 `continue-on-error` 或空文件伪装成成功。工件不会发布为正式 release。
