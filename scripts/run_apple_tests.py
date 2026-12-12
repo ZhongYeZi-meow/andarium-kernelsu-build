@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Run the built Andarium app on a fresh Simulator and require real boot evidence."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+
+
+def run(*args, timeout=180, **kw):
+    return subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL, **kw)
+
+
+def test(work, output):
+    devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], timeout=60))
+    candidates = [(runtime, d) for runtime, values in devices["devices"].items()
+                  if ".iOS-" in runtime for d in values if d.get("isAvailable") and "iPad" in d["name"]]
+    if not candidates:
+        raise ValueError("runner has no available iPad Simulator")
+    runtime, device = sorted(candidates, key=lambda p: p[0])[-1]
+    udid = subprocess.check_output(["xcrun", "simctl", "create", "KernelSU CI", device["deviceTypeIdentifier"], runtime], timeout=60).decode().strip()
+    try:
+        run("xcrun", "simctl", "boot", udid)
+        run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=300)
+        result = output / "AndroidBoot.xcresult"
+        env = dict(os.environ, TEST_RUNNER_ANDARIUM_GUEST_INSTANCE="kernelsu-ci",
+                   TEST_RUNNER_KERNARIUM_AUDIO_OUTPUT="null", TEST_RUNNER_ANDARIUM_HAPTICS="0",
+                   TEST_RUNNER_KERNARIUM_GUEST_MEMORY_MIB="2048", TEST_RUNNER_KERNARIUM_VCPU_COUNT="2")
+        run("xcodebuild", "test-without-building", "-project", "Andarium/Andarium.xcodeproj",
+            "-scheme", "Andarium", "-configuration", "Debug", "-derivedDataPath", str(work / "derived-simulator"),
+            "-destination", "platform=iOS Simulator,id=" + udid, "-resultBundlePath", str(result),
+            "-only-testing:AndariumTests/KernelSUGuestTests", "-parallel-testing-enabled", "NO",
+            "-maximum-test-execution-time-allowance", "1500", "CODE_SIGNING_ALLOWED=NO",
+            timeout=1800, cwd=work / "kernarium", env=env)
+        summary = json.loads(subprocess.check_output(
+            ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
+        (output / "xctest-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        if summary.get("passedTests", 0) < 1 or summary.get("failedTests", 0) != 0 or summary.get("skippedTests", 0) != 0:
+            raise ValueError("no completed Android boot test in xcresult")
+        run("xcrun", "simctl", "io", udid, "screenshot", str(output / "simulator.png"))
+        (output / "runtime-test.json").write_text(json.dumps({
+            "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
+            "guest_config_and_selinux": "passed", "kernelsu_manager_authorization": "not-run",
+            "device_ipa_execution": "not-run", "result_bundle": result.name}, indent=2) + "\n")
+    finally:
+        subprocess.run(["xcrun", "simctl", "shutdown", udid], timeout=60, check=False)
+        subprocess.run(["xcrun", "simctl", "delete", udid], timeout=60, check=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    test(args.work.resolve(), args.output.resolve())

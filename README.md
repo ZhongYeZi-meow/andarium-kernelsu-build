@@ -38,8 +38,11 @@ profiles 对 `CONFIG_MODULES` 放开限制；内建 KernelSU profile 保留 Andr
 
 原 Andarium App 主程序可在 runtime ABI 兼容时复用。最终需要重建承载内核的
 `KRuntime_Android_6_18_4K.framework`，替换到匹配版本的原 IPA，再重签、打包。
-本仓库当前不会生成声称可用的 IPA，也不会安装、重启设备、改 SELinux 为 permissive、
-预授权全部应用，或删除 guest 数据。
+`Experimental Andarium IPA and Android runtime` workflow 接受内核 CI run ID，
+在 Xcode 27 arm64 runner 上构建 device 与 Simulator runtime。device 任务输出需重新签名的
+实验 IPA；Simulator 任务通过真实 Android 启动测试检查内建 KernelSU 配置及 SELinux。
+两种产物都比对 framework 中的内核字节与输入 bundle，并保存阶段日志和审计报告。
+Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不更新 accepted descriptor。
 
 ## 本地检查
 

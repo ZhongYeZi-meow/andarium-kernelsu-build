@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Experimental Andarium IPA and Android runtime
+run-name: Apple runtime / kernel run ${{ inputs.kernel_run }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: Successful builtin kernel workflow run (waits if still running)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: experimental-apple-${{ inputs.kernel_run }}
+  cancel-in-progress: false
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python3 -m unittest discover -s tests -v
+          bash -n scripts/build-apple.sh
+
+  apple:
+    needs: contracts
+    runs-on: xcode-27
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, ios-simulator]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      APPLE_PLATFORM: ${{ matrix.platform }}
+      KERNEL_RUN: ${{ inputs.kernel_run }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Define isolated output and source directories
+        run: |
+          echo "WORK_ROOT=$GITHUB_WORKSPACE/.work/apple-${APPLE_PLATFORM}" >> "$GITHUB_ENV"
+          echo "OUTPUT_ROOT=$RUNNER_TEMP/apple-output" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apple-output"
+      - name: Record and validate Apple toolchain
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          { sw_vers; xcodebuild -version; xcodebuild -showsdks; xcrun simctl list runtimes; df -h; } \
+            > "$OUTPUT_ROOT/apple-toolchain.txt"
+          test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+          xcrun --find xcprojformatter
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Prepare pinned application sources
+        timeout-minutes: 15
+        run: python3 scripts/prepare_sources.py --work "$WORK_ROOT"
+      - name: Install build tools
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          brew install cmake ninja make autoconf automake libtool pkgconf gettext gperf groff bison flex gnu-sed coreutils
+          python3 -m pip install 'meson==1.9.1' mako packaging pyyaml
+          for formula in bison flex gettext; do
+            echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
+          done
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Prepare Metal Toolchain
+        if: matrix.platform == 'ios'
+        timeout-minutes: 20
+        run: xcodebuild -downloadComponent MetalToolchain
+      - name: Restore verified dependency outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.WORK_ROOT }}/kernarium/.build/dependencies
+            ${{ env.WORK_ROOT }}/kernarium/.build/dependency-cache
+          key: apple-${{ matrix.platform }}-xcode27-${{ hashFiles('sources.lock.json') }}-v1
+      - name: Build source-verified network and graphics dependencies
+        id: dependencies
+        timeout-minutes: 180
+        run: |
+          set -euo pipefail
+          bash scripts/build-apple.sh dependencies 2>&1 | tee "$OUTPUT_ROOT/dependencies.log"
+      - name: Download and verify pinned Android release and AOT
+        id: assets
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_apple_inputs.py assets --work "$WORK_ROOT" --output "$OUTPUT_ROOT" \
+            2>&1 | tee "$OUTPUT_ROOT/android-inputs.log"
+      - name: Consume the verified experimental kernel run
+        id: kernel
+        timeout-minutes: 125
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_apple_inputs.py kernel --work "$WORK_ROOT" --output "$OUTPUT_ROOT" \
+            --repository "$GITHUB_REPOSITORY" --kernel-run "$KERNEL_RUN" \
+            2>&1 | tee "$OUTPUT_ROOT/kernel-inputs.log"
+      - name: Build and audit Android runtime framework
+        id: runtime
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          bash scripts/build-apple.sh runtime 2>&1 | tee "$OUTPUT_ROOT/runtime.log"
+      - name: Build Andarium and package device IPA
+        id: app
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          bash scripts/build-apple.sh app 2>&1 | tee "$OUTPUT_ROOT/app.log"
+      - name: Boot Android and check KernelSU config in Simulator
+        id: execution
+        if: matrix.platform == 'ios-simulator'
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          bash scripts/build-apple.sh test 2>&1 | tee "$OUTPUT_ROOT/execution.log"
+      - name: Record actual stage outcomes
+        if: always()
+        env:
+          DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          ASSETS_OUTCOME: ${{ steps.assets.outcome }}
+          KERNEL_OUTCOME: ${{ steps.kernel.outcome }}
+          RUNTIME_OUTCOME: ${{ steps.runtime.outcome }}
+          APP_OUTCOME: ${{ steps.app.outcome }}
+          EXECUTION_OUTCOME: ${{ steps.execution.outcome }}
+        run: |
+          python3 scripts/report_apple.py --output "$OUTPUT_ROOT"
+      - name: Upload IPA or runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-${{ matrix.platform }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/apple-output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
