@@ -104,7 +104,7 @@ jobs:
         run: xcodebuild -downloadComponent MetalToolchain
       - name: Restore verified dependency outputs
         id: dependency_cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ env.WORK_ROOT }}/kernarium/.build/dependencies
