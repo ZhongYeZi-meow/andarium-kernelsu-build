@@ -24,6 +24,8 @@ def collect(output: Path):
         runtime_ok = json.loads(runtime.read_text()).get("status") == "passed"
     if app_ok:
         app_ok = json.loads(app.read_text()).get("status") == "passed"
+        if platform == "ios":
+            app_ok = app_ok and ipa.is_file() and ipa.stat().st_size > 0
     boot_ok = (platform == "ios-simulator" and stages["execution"] == "success" and execution.is_file()
                and json.loads(execution.read_text()).get("status") == "passed")
     result = {"schema": 1, "platform": platform, "kernel_run": os.environ["KERNEL_RUN"],

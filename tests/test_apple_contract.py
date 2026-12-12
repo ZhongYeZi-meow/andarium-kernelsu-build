@@ -77,3 +77,10 @@ class AppleReport(unittest.TestCase):
     def test_exit_zero_without_evidence_fails(self):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
             self.report(Path(d), RUNTIME_OUTCOME="success")
+
+    def test_device_success_requires_the_ipa_itself(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d)
+            (output / "app-audit.json").write_text('{"status": "passed"}')
+            with self.assertRaises(SystemExit):
+                self.report(output, APP_OUTCOME="success")
