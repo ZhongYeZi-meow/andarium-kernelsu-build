@@ -122,7 +122,8 @@ jobs:
           set -euo pipefail
           (
             cd "$WORK_ROOT/kernarium"
-            cmake --preset macos-unit -DPython3_EXECUTABLE="$(command -v python3)"
+            cmake --preset macos-unit -DPython3_EXECUTABLE="$(command -v python3)" \
+              -DUML_BUILD_X86_64_GUEST=OFF
             cmake --build .build/presets/macos-unit --parallel 3 \
               --target uml_address_space_tests uml_process_entitlements_tests
             ctest --test-dir .build/presets/macos-unit --output-on-failure --verbose \
