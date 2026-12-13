@@ -61,6 +61,9 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v3
         if: inputs.kernelsu_functional
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Build ordinary app and UAPI test fixtures
         if: inputs.kernelsu_functional
         env:
