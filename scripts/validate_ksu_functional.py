@@ -12,6 +12,19 @@ def validate(path: Path):
             or evidence.get("manager_identification") != "passed"
             or evidence.get("userspace_installation") != "passed" or evidence.get("selinux") != "Enforcing"):
         raise ValueError("Manager or SELinux functional evidence is incomplete")
+    for key in ("manager_grant_control", "manager_revoke_control"):
+        control = evidence.get(key)
+        if (not isinstance(control, dict) or control.get("screen_text") != "Superuser"
+                or control.get("reader") not in ("accessibility", "vision_ocr")
+                or control.get("profile_label") != "KSU CI Probe"
+                or control.get("package_name") != "org.example.kernelsu.ciprobe"
+                or control.get("profile_title") != "App Profile"):
+            raise ValueError("Manager grant/revoke UI interaction evidence is incomplete: " + key)
+        if (not isinstance(control.get("screen_width"), int)
+                or not isinstance(control.get("screen_height"), int)
+                or not 0 < control.get("tap_x", -1) < control["screen_width"]
+                or not 0 < control.get("tap_y", -1) < control["screen_height"]):
+            raise ValueError("Manager UI tap is outside its captured screen: " + key)
     uapi = evidence.get("uapi", {})
     if (not isinstance(uapi, dict) or uapi.get("status") != "passed" or uapi.get("uid") != 2000
             or uapi.get("version", 0) <= 0 or uapi.get("uapi") != 7 or uapi.get("flags", 3) & 3

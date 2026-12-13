@@ -14,6 +14,14 @@ class FunctionalEvidence(unittest.TestCase):
     def evidence(self):
         result = {"status": "passed", "manager_package": "me.weishu.kernelsu", "manager_unmodified": True,
                   "manager_identification": "passed", "userspace_installation": "passed", "selinux": "Enforcing",
+                  "manager_grant_control": {"screen_text": "Superuser", "reader": "accessibility",
+                                             "profile_label": "KSU CI Probe", "package_name": "org.example.kernelsu.ciprobe",
+                                             "profile_title": "App Profile", "tap_x": 720, "tap_y": 950,
+                                             "screen_width": 1640, "screen_height": 2360},
+                  "manager_revoke_control": {"screen_text": "Superuser", "reader": "accessibility",
+                                              "profile_label": "KSU CI Probe", "package_name": "org.example.kernelsu.ciprobe",
+                                              "profile_title": "App Profile", "tap_x": 720, "tap_y": 950,
+                                              "screen_width": 1640, "screen_height": 2360},
                   "uapi": {"status": "passed", "uid": 2000, "version": 32765, "uapi": 7, "flags": 32,
                            "grant_errno": 1, "profile_write_errno": 1}}
         for key, phase, allowed in (("unprivileged_denial", "before", False), ("root_grant", "allowed", True),
@@ -42,3 +50,19 @@ class FunctionalEvidence(unittest.TestCase):
             (result[group] if group else result)[field] = value
             with self.subTest(group=group, field=field), self.assertRaises(ValueError):
                 self.check(result)
+
+    def test_ocr_ui_fallback_requires_in_bounds_taps_on_the_probe_profile(self):
+        result = self.evidence()
+        result["manager_ui_reader"] = "vision_ocr_after_accessibility_tree_unavailable"
+        for key in ("manager_grant_control", "manager_revoke_control"):
+            result[key] = {"screen_text": "Superuser", "reader": "vision_ocr", "profile_label": "KSU CI Probe",
+                           "package_name": "org.example.kernelsu.ciprobe", "profile_title": "App Profile", "screen_width": 1640,
+                           "screen_height": 2360, "tap_x": 1541, "tap_y": 1020}
+        self.assertEqual(self.check(result)["status"], "passed")
+        for field, value in (("tap_x", 1640), ("tap_y", 2360), ("profile_label", "Other app"),
+                             ("package_name", "org.example.other"), ("screen_text", "Other setting"),
+                             ("profile_title", "Settings"), ("reader", "xml")):
+            broken = copy.deepcopy(result)
+            broken["manager_grant_control"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(broken)

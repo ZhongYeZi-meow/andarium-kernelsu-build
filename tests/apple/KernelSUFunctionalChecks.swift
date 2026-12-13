@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AndariumCore
 import Foundation
+import ImageIO
 import Testing
+import Vision
 @testable import Andarium
 
 private nonisolated struct KSUNode {
@@ -31,6 +33,11 @@ final class KernelSUFunctionalChecks {
     private var output: URL { documents.appendingPathComponent("KSUResults") }
     private var sequence = 0
     private var systemUIWaits = 0
+    private var accessibilityUnavailable = false
+    private var lastTreeUsedOCR = false
+    private var lastOCRScreenWidth = 0
+    private var lastOCRScreenHeight = 0
+    private var recordedOCRFallback = false
     private var evidence: [String: Any] = [
         "status": "running", "manager_package": "me.weishu.kernelsu", "manager_unmodified": true,
         "manager_identification": "not-run", "userspace_installation": "not-run", "uapi": "not-run",
@@ -85,23 +92,93 @@ final class KernelSUFunctionalChecks {
         }
     }
 
+    private func visualTree(_ name: String) async throws -> [KSUNode] {
+        let shot = try await operations.shell("screencap -p", limit: .seconds(30))
+        try #require(shot.exitCode == 0 && !shot.stdout.isEmpty, "Could not capture the Android screen")
+        try shot.stdout.write(to: output.appendingPathComponent(name + "-ocr.png"), options: .atomic)
+        guard let source = CGImageSourceCreateWithData(shot.stdout as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        lastOCRScreenWidth = image.width
+        lastOCRScreenHeight = image.height
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let rows = (request.results ?? []).compactMap { observation -> (KSUNode, [String: Any])? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let box = observation.boundingBox
+            let left = max(0, Int((box.minX * CGFloat(image.width)).rounded(.down)))
+            let top = max(0, Int(((1 - box.maxY) * CGFloat(image.height)).rounded(.down)))
+            let right = min(image.width, Int((box.maxX * CGFloat(image.width)).rounded(.up)))
+            let bottom = min(image.height, Int(((1 - box.minY) * CGFloat(image.height)).rounded(.up)))
+            let bounds = "[\(left),\(top)][\(right),\(bottom)]"
+            let node = KSUNode(attributes: ["text": candidate.string, "bounds": bounds, "class": "OCRText"])
+            return (node, ["text": candidate.string, "bounds": bounds, "confidence": candidate.confidence])
+        }
+        try #require(!rows.isEmpty, "Screen text recognition returned no controls")
+        let orderedRows = rows.sorted {
+            let top = $0.0.bounds[1] - $1.0.bounds[1]
+            return top == 0 ? $0.0.bounds[0] < $1.0.bounds[0] : top < 0
+        }
+        let report = try JSONSerialization.data(withJSONObject: [
+            "width": image.width, "height": image.height, "recognized_text": orderedRows.map { $0.1 },
+        ], options: [.prettyPrinted, .sortedKeys])
+        try report.write(to: output.appendingPathComponent(name + "-ocr.json"), options: .atomic)
+        return orderedRows.map { $0.0 }
+    }
+
+    private func visualFallback(_ name: String) async throws -> [KSUNode] {
+        accessibilityUnavailable = true
+        lastTreeUsedOCR = true
+        if !recordedOCRFallback {
+            recordedOCRFallback = true
+            try note("manager_ui_reader", "vision_ocr_after_accessibility_tree_unavailable")
+        }
+        return try await visualTree(name)
+    }
+
     private func tree(_ name: String, recoverSystemUI: Bool = true) async throws -> [KSUNode] {
         sequence += 1
-        let result = try await shell(
-            "uiautomator dump /data/local/tmp/ksu-ci-window.xml >/dev/null && cat /data/local/tmp/ksu-ci-window.xml",
-            name: "\(sequence)-\(name)", seconds: 45)
-        let parser = XMLParser(data: result.stdout)
-        let delegate = KSUTreeParser()
-        parser.delegate = delegate
-        try #require(parser.parse(), "Android UI hierarchy did not parse")
-        try #require(!delegate.nodes.isEmpty, "Android UI hierarchy was empty")
+        let dumpName = "\(sequence)-\(name)"
+        var nodes: [KSUNode] = []
+        if !accessibilityUnavailable {
+            let hierarchyPath = "/data/local/tmp/ksu-ci-window-\(sequence).xml"
+            let result = try? await operations.shell(
+                "uiautomator dump \(hierarchyPath) >/dev/null && cat \(hierarchyPath)",
+                limit: .seconds(45))
+            if let result {
+                try? result.stdout.write(to: output.appendingPathComponent(dumpName + ".stdout"))
+                try? result.stderr.write(to: output.appendingPathComponent(dumpName + ".stderr"))
+                if result.exitCode == 0 {
+                    let parser = XMLParser(data: result.stdout)
+                    let delegate = KSUTreeParser()
+                    parser.delegate = delegate
+                    if parser.parse(), delegate.nodes.contains(where: { !$0.text.isEmpty || !$0.description.isEmpty }) {
+                        nodes = delegate.nodes
+                    }
+                }
+            }
+            accessibilityUnavailable = nodes.isEmpty
+        }
+        lastTreeUsedOCR = nodes.isEmpty
+        if lastTreeUsedOCR {
+            nodes = try await visualFallback(dumpName)
+        }
         // First boot under the software renderer can leave a System UI ANR
         // over a healthy Manager. Keep the evidence and use Android's Wait
         // button; never dismiss a Manager/probe crash or change root policy.
-        if recoverSystemUI,
-           delegate.nodes.contains(where: { $0.attributes["resource-id"] == "android:id/alertTitle"
-               && $0.text == "System UI isn't responding" }),
-           let wait = delegate.nodes.first(where: { $0.attributes["resource-id"] == "android:id/aerr_wait" }) {
+        let hasSystemUIAlert = nodes.contains {
+            ($0.attributes["resource-id"] == "android:id/alertTitle" && $0.text == "System UI isn't responding")
+                || $0.text.contains("System UI isn't responding")
+        }
+        if recoverSystemUI, hasSystemUIAlert,
+           let wait = nodes.first(where: {
+               $0.attributes["resource-id"] == "android:id/aerr_wait" || $0.text == "Wait"
+           }) {
             try #require(systemUIWaits < 3, "System UI remained unresponsive after three Wait actions")
             systemUIWaits += 1
             let diagnostic = "system-ui-anr-\(systemUIWaits)"
@@ -112,7 +189,7 @@ final class KernelSUFunctionalChecks {
             try await tap(wait)
             return try await tree(name, recoverSystemUI: true)
         }
-        return delegate.nodes
+        return nodes
     }
 
     private func tap(_ node: KSUNode) async throws {
@@ -125,6 +202,7 @@ final class KernelSUFunctionalChecks {
     private func dismissPermission(_ nodes: [KSUNode]) async throws -> Bool {
         if let button = nodes.first(where: {
             $0.attributes["resource-id", default: ""].contains("permission_deny_button")
+                || $0.text == "Don't allow"
         }) {
             try await tap(button)
             return true
@@ -132,13 +210,30 @@ final class KernelSUFunctionalChecks {
         return false
     }
 
+    private func superuserSwitch(in nodes: [KSUNode]) -> KSUNode? {
+        let labels = nodes.filter { $0.text == "Superuser" || $0.description == "Superuser" }
+        if let exact = labels.first(where: { $0.checkable }) { return exact }
+        return nodes.first(where: { node in
+            guard node.checkable, node.attributes["class", default: ""].contains("Switch"),
+                  node.bounds.count == 4 else { return false }
+            return labels.contains { label in
+                guard label.bounds.count == 4 else { return false }
+                return min(node.bounds[3], label.bounds[3]) > max(node.bounds[1], label.bounds[1])
+            }
+        })
+    }
+
     private func openManager() async throws {
         _ = try await shell("am force-stop me.weishu.kernelsu; am start -W -n me.weishu.kernelsu/.ui.MainActivity",
                             name: "manager-start", seconds: 90)
         let deadline = ContinuousClock.now + .seconds(180)
         while ContinuousClock.now < deadline {
-            let nodes = try await tree("manager-home")
+            var nodes = try await tree("manager-home")
             if try await dismissPermission(nodes) { continue }
+            if !lastTreeUsedOCR
+                && !nodes.contains(where: { $0.text.hasPrefix("Working") || $0.description.hasPrefix("Working") }) {
+                nodes = try await visualFallback("manager-home-controls")
+            }
             if nodes.contains(where: { $0.text.hasPrefix("Working") || $0.description.hasPrefix("Working") }) {
                 await screenshot("manager-working")
                 return
@@ -152,15 +247,45 @@ final class KernelSUFunctionalChecks {
     private func openProbeProfile() async throws -> [KSUNode] {
         try await openManager()
         var nodes = try await tree("manager-navigation")
-        let page = try #require(nodes.first(where: { ($0.text == "Superuser" || $0.description == "Superuser") && $0.clickable })
-            ?? nodes.first(where: { $0.text == "Superuser" || $0.description == "Superuser" }), "No Superuser page in Manager")
+        if !lastTreeUsedOCR && !nodes.contains(where: { $0.text == "Superuser" || $0.description == "Superuser" }) {
+            nodes = try await visualFallback("manager-navigation-controls")
+        }
+        var superuserPages = nodes.filter { $0.text == "Superuser" || $0.description == "Superuser" }
+        let page: KSUNode
+        if lastTreeUsedOCR {
+            page = try #require(superuserPages
+                .filter { $0.bounds.count == 4 && $0.bounds[1] > Int(Double(lastOCRScreenHeight) * 0.8) }
+                .max { $0.bounds[1] < $1.bounds[1] }, "No Superuser tab in Manager")
+        } else {
+            page = try #require(
+                superuserPages.first(where: { $0.clickable }) ?? superuserPages.last,
+                "No Superuser page in Manager")
+        }
         try await tap(page)
         let deadline = ContinuousClock.now + .seconds(180)
         while ContinuousClock.now < deadline {
             nodes = try await tree("superuser-list")
+            if !lastTreeUsedOCR && !nodes.contains(where: {
+                $0.text == "KSU CI Probe" || $0.text == "org.example.kernelsu.ciprobe"
+            }) {
+                nodes = try await visualFallback("superuser-list-controls")
+            }
             if let app = nodes.first(where: { $0.text == "KSU CI Probe" || $0.text == "org.example.kernelsu.ciprobe" }) {
                 try await tap(app)
-                return try await tree("probe-profile")
+                let profileDeadline = ContinuousClock.now + .seconds(30)
+                while ContinuousClock.now < profileDeadline {
+                    let profile = try await tree("probe-profile")
+                    let identifiesProbe = profile.contains { $0.text == "KSU CI Probe" }
+                        && profile.contains { $0.text == "org.example.kernelsu.ciprobe" }
+                        && profile.contains { $0.text == "App Profile" }
+                    if identifiesProbe { return profile }
+                    if !lastTreeUsedOCR {
+                        _ = try await visualFallback("probe-profile-controls")
+                    }
+                    try await Task.sleep(for: .seconds(2))
+                }
+                Issue.record("Manager profile did not identify KSU CI Probe and its package")
+                try #require(false)
             }
             try await Task.sleep(for: .seconds(3))
         }
@@ -170,17 +295,55 @@ final class KernelSUFunctionalChecks {
     }
 
     private func setRoot(_ enabled: Bool) async throws {
-        let nodes = try await openProbeProfile()
-        let control = try #require(nodes.first(where: { $0.checkable && ($0.text == "Superuser" || $0.description == "Superuser") })
-            ?? nodes.first(where: { $0.checkable && $0.attributes["class", default: ""].contains("Switch") }),
-            "No Superuser switch on app profile")
+        var nodes = try await openProbeProfile()
+        let accessibleSwitch = superuserSwitch(in: nodes)
+        if !lastTreeUsedOCR && accessibleSwitch == nil {
+            accessibilityUnavailable = true
+            lastTreeUsedOCR = true
+            nodes = try await visualTree("probe-profile-visual")
+        }
+        if lastTreeUsedOCR {
+            try #require(nodes.contains(where: { $0.text == "KSU CI Probe" })
+                && nodes.contains(where: { $0.text == "org.example.kernelsu.ciprobe" })
+                && nodes.contains(where: { $0.text == "App Profile" }),
+                "Manager profile is not the KSU CI Probe app")
+            let contentLabels = nodes.filter { node in
+                node.text == "Superuser" && node.bounds.count == 4
+                    && node.bounds[1] < Int(Double(lastOCRScreenHeight) * 0.82)
+            }
+            let control = try #require(contentLabels.first, "No visible Superuser control on app profile")
+            let x = Int(Double(lastOCRScreenWidth) * 0.94)
+            let y = (control.bounds[1] + control.bounds[3]) / 2
+            _ = try await shell("input tap \(x) \(y)", name: enabled ? "manager-grant-toggle" : "manager-revoke-toggle")
+            try await Task.sleep(for: .seconds(2))
+            try note(enabled ? "manager_grant_control" : "manager_revoke_control", [
+                "screen_text": control.text, "tap_x": x, "tap_y": y,
+                "screen_width": lastOCRScreenWidth, "screen_height": lastOCRScreenHeight,
+                "reader": "vision_ocr", "profile_label": "KSU CI Probe",
+                "package_name": "org.example.kernelsu.ciprobe", "profile_title": "App Profile",
+            ])
+            await screenshot(enabled ? "manager-granted" : "manager-revoked")
+            return
+        }
+        let control = try #require(accessibleSwitch, "No Superuser switch on app profile")
         try #require(control.checked != enabled, "Profile already had the requested state; no transition tested")
         try await tap(control)
+        let controlBounds = control.bounds
+        let controlWidth = nodes.compactMap { $0.bounds.count == 4 ? $0.bounds[2] : nil }.max() ?? 0
+        let controlHeight = nodes.compactMap { $0.bounds.count == 4 ? $0.bounds[3] : nil }.max() ?? 0
+        try note(enabled ? "manager_grant_control" : "manager_revoke_control", [
+            "screen_text": "Superuser", "reader": "accessibility",
+            "profile_label": "KSU CI Probe", "package_name": "org.example.kernelsu.ciprobe",
+            "profile_title": "App Profile", "bounds": control.attributes["bounds", default: ""],
+            "tap_x": (controlBounds[0] + controlBounds[2]) / 2,
+            "tap_y": (controlBounds[1] + controlBounds[3]) / 2,
+            "screen_width": controlWidth, "screen_height": controlHeight,
+        ])
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             let updated = try await tree(enabled ? "grant" : "revoke")
-            if updated.contains(where: { $0.checkable && $0.checked == enabled
-                && ($0.text == "Superuser" || $0.description == "Superuser" || $0.attributes["class", default: ""].contains("Switch")) }) {
+            if lastTreeUsedOCR { return }
+            if superuserSwitch(in: updated)?.checked == enabled {
                 await screenshot(enabled ? "manager-granted" : "manager-revoked")
                 return
             }

@@ -55,6 +55,9 @@ Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不
 只有完整闭环的实际结果才标记 Manager 授权通过。
 首次启动的 System UI 无响应弹窗会留存截图、内存和事件日志，再最多点击三次 Wait；
 不会跳过 Manager 状态、普通应用 UID 或授权/撤销检查。
+功能 UI 自动化使用已锁定的 `KERNARIUM_DISPLAY_SCALE=1` 降低 Android guest 显示分辨率；
+普通 guest 启动测试仍使用默认显示配置。UI 树不可读取时使用 iOS Vision OCR，
+并将页面身份、控件来源、点击位置与截图随测试工件保留。
 
 18 Pro Max 512 GB 的真机初始配置建议见 [设备资源配置](docs/device-resource-budget.md)。
 

@@ -43,6 +43,7 @@ def test(work, output):
         if functional:
             shutil.copy2(work / "ksu-fixtures/fixture-receipt.json", output / "ksu-fixture-receipt.json")
             env["TEST_RUNNER_ANDARIUM_KSU_FUNCTIONAL"] = "1"
+            env["TEST_RUNNER_KERNARIUM_DISPLAY_SCALE"] = "1"
         if configuration["force_gadgets"]:
             env.update(TEST_RUNNER_ANDARIUM_JIT="0", TEST_RUNNER_KERNARIUM_EXECUTION_ENGINE="gadgets",
                        TEST_RUNNER_ANDARIUM_JIT_DEBUGGER="0")
@@ -75,6 +76,7 @@ def test(work, output):
             "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
             "guest_config_and_selinux": "passed",
             "kernelsu_manager_authorization": "passed" if functional else "not-run",
+            "functional_display_scale": "1" if functional else "default",
             "profile": profile, "guest_memory_mib": configuration["guest_memory_mib"],
             "cpu_engine": guest_evidence["cpu_engine"], "debugger_attached": guest_evidence["debugger_attached"],
             "memory_entitlements_absent": entitlement_audit["memory_entitlements_absent"],
