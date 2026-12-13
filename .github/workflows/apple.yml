@@ -121,12 +121,10 @@ jobs:
         run: |
           set -euo pipefail
           (
-            cd "$WORK_ROOT/kernarium"
-            cmake --preset macos-unit -DPython3_EXECUTABLE="$(command -v python3)" \
-              -DUML_BUILD_X86_64_GUEST=OFF
-            cmake --build .build/presets/macos-unit --parallel 3 \
-              --target uml_address_space_tests uml_process_entitlements_tests
-            ctest --test-dir .build/presets/macos-unit --output-on-failure --verbose \
+            cmake -S tests/apple-memory-policy -B "$WORK_ROOT/memory-policy-tests" -G Ninja \
+              -DKERNARIUM_SOURCE_ROOT="$WORK_ROOT/kernarium"
+            cmake --build "$WORK_ROOT/memory-policy-tests" --parallel 3
+            ctest --test-dir "$WORK_ROOT/memory-policy-tests" --output-on-failure --verbose \
               --no-tests=error -R '^(platform-address-space|platform-process-entitlements)$' \
               --output-junit "$OUTPUT_ROOT/memory-policy-tests.xml"
           ) 2>&1 | tee "$OUTPUT_ROOT/memory-policy-tests.log"
