@@ -53,6 +53,7 @@ app)
         python3 "$script_root/apple_test_profile.py" prepare --work "$WORK_ROOT" \
             --output "$OUTPUT_ROOT" --profile "${SIMULATOR_PROFILE:-standard}"
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/
+        cp "$script_root/../tests/apple/KernelSUFunctionalChecks.swift" Andarium/AndariumTests/
         xcodebuild "${arguments[@]}" build-for-testing
         app="$derived/Build/Products/Debug-iphonesimulator/Andarium.app"
         codesign --verify --deep --strict "$app"

@@ -9,7 +9,7 @@ import Testing
 /// runtime, Android boot and authenticated ADB connection.
 @MainActor
 struct KernelSUGuestTests {
-    @Test(.timeLimit(.minutes(20)))
+    @Test(.timeLimit(.minutes(45)))
     func builtinKernelBootsWithSELinuxAndNoLinuxModuleLoader() async throws {
         let environment = ProcessInfo.processInfo.environment
         try #require(environment["ANDARIUM_GUEST_INSTANCE"] == "kernelsu-ci")
@@ -63,6 +63,9 @@ struct KernelSUGuestTests {
             try data.write(to: directory.appendingPathComponent("ci-guest-evidence.json"), options: .atomic)
             print("KERNELSU_CI_GUEST_EVIDENCE \(String(decoding: data, as: UTF8.self))")
             print("KERNELSU_CI_ANDROID_BOOT_CONFIG_SELINUX_PASSED")
+            if environment["ANDARIUM_KSU_FUNCTIONAL"] == "1" {
+                try await KernelSUFunctionalChecks(operations: operations).run()
+            }
         }
     }
 }

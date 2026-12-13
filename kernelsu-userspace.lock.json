@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "repository": "tiann/KernelSU",
+  "tag": "v3.3.2",
+  "commit": "fdd2012b811825045f757d6dc502707558f140f7",
+  "compatible_kernel_commit": "419f6772d3a9f6c592f7135ebb19e477b6ff904b",
+  "source_trees": {
+    "kernel": "cca58bc3a50653fd8ceef9355302ef135d21e472",
+    "uapi": "8a459957688d19ee2d85ecd3d0b49ecf4373af2b",
+    "userspace/ksud": "0740343dcc3b1a17a6f8bcf1815a2f0176708b0f"
+  },
+  "manager_certificate_sha256": "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6",
+  "assets": [
+    {
+      "name": "KernelSU_v3.3.2_32767-release.apk",
+      "sha256": "6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790"
+    },
+    {
+      "name": "ksud-aarch64-linux-android",
+      "sha256": "6f8bea8ebd31517fa78b0f49855d2eec1505d4bc9891fc1e565d760a3d12833c"
+    }
+  ]
+}

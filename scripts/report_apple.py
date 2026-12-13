@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 from report import file_sha256
 from apple_test_profile import settings, validate_guest
+from validate_ksu_functional import validate as validate_functional
 
 
 def collect(output: Path):
@@ -51,6 +52,14 @@ def collect(output: Path):
                                     for tag in ("skipped", "failure", "error")) for c in cases))
         except (OSError, ET.ParseError):
             memory_policy_ok = False
+    functional_requested = platform == "ios-simulator" and os.environ.get("KERNELSU_FUNCTIONAL") == "1"
+    functional_ok = False
+    if functional_requested and boot_ok:
+        try:
+            validate_functional(output / "ksu-functional/result.json")
+            functional_ok = True
+        except (OSError, ValueError):
+            functional_ok = False
     result = {"schema": 1, "platform": platform, "kernel_run": os.environ["KERNEL_RUN"],
               "simulator_profile": profile if platform == "ios-simulator" else "not-applicable",
               "memory_policy_tests": "passed" if memory_policy_ok else "not-verified",
@@ -58,18 +67,20 @@ def collect(output: Path):
               "application_build": "passed" if app_ok else "not-verified",
               "ipa": "built-unsigned" if app_ok and platform == "ios" and ipa.is_file() else "not-built",
               "simulator_android_boot": "passed" if boot_ok else "not-verified",
-              "device_ipa_execution": "not-run", "kernelsu_manager_authorization": "not-run",
+              "device_ipa_execution": "not-run",
+              "kernelsu_manager_authorization": "passed" if functional_ok else "not-verified" if functional_requested else "not-run",
               "apple_id_signing": "not-tested", "ios_device_enforcement": "not-tested",
               "release_eligible": False,
-              "inventory": {p.name: {"size": p.stat().st_size, "sha256": file_sha256(p)}
-                            for p in output.iterdir() if p.is_file() and p.name != "apple-report.json"}}
+              "inventory": {p.relative_to(output).as_posix(): {"size": p.stat().st_size, "sha256": file_sha256(p)}
+                            for p in output.rglob("*") if p.is_file() and p.name != "apple-report.json"}}
     (output / "apple-report.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     if (stages["runtime"] == "success" and not runtime_ok
             or stages["app"] == "success" and not app_ok
             or stages["execution"] == "success" and not boot_ok
             or stages["memory_policy"] == "success" and not memory_policy_ok
-            or platform == "ios-simulator" and profile == "constrained" and boot_ok and not memory_policy_ok):
+            or platform == "ios-simulator" and profile == "constrained" and boot_ok and not memory_policy_ok
+            or functional_requested and boot_ok and not functional_ok):
         raise SystemExit("producer success has no supporting Apple evidence")
 
 

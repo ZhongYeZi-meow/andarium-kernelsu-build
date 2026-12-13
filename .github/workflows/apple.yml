@@ -19,13 +19,17 @@ on:
         type: choice
         options: [standard, constrained]
         default: standard
+      kernelsu_functional:
+        description: Install official Manager and test root grant/revocation in the Android guest
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: experimental-apple-${{ inputs.kernel_run }}-${{ inputs.platform }}-${{ inputs.simulator_profile }}
+  group: experimental-apple-${{ inputs.kernel_run }}-${{ inputs.platform }}-${{ inputs.simulator_profile }}-${{ inputs.kernelsu_functional }}
   cancel-in-progress: false
 
 jobs:
@@ -43,8 +47,43 @@ jobs:
           python3 -m unittest discover -s tests -v
           bash -n scripts/build-apple.sh
 
-  apple:
+  ksu_fixtures:
     needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        if: inputs.kernelsu_functional
+      - uses: actions/setup-java@v4
+        if: inputs.kernelsu_functional
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build ordinary app and UAPI test fixtures
+        if: inputs.kernelsu_functional
+        env:
+          KSU_FIXTURES_OUTPUT: ${{ runner.temp }}/ksu-fixtures
+          KSU_SOURCE_ROOT: ${{ runner.temp }}/official-kernelsu
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          python3 scripts/prepare_ksu_fixtures.py prepare --output "$KSU_FIXTURES_OUTPUT" --source "$KSU_SOURCE_ROOT"
+          bash scripts/build-ksu-fixtures.sh
+      - uses: actions/upload-artifact@v4
+        if: inputs.kernelsu_functional
+        with:
+          name: kernelsu-functional-inputs
+          path: |
+            ${{ runner.temp }}/ksu-fixtures/*.apk
+            ${{ runner.temp }}/ksu-fixtures/ksud-aarch64-linux-android
+            ${{ runner.temp }}/ksu-fixtures/ksu-probe
+            ${{ runner.temp }}/ksu-fixtures/*.json
+            ${{ runner.temp }}/ksu-fixtures/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  apple:
+    needs: [contracts, ksu_fixtures]
     runs-on: xcode-27
     timeout-minutes: 360
     strategy:
@@ -56,6 +95,7 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       APPLE_PLATFORM: ${{ matrix.platform }}
       SIMULATOR_PROFILE: ${{ inputs.simulator_profile }}
+      KERNELSU_FUNCTIONAL: ${{ inputs.kernelsu_functional && '1' || '0' }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       KERNEL_RUN: ${{ inputs.kernel_run }}
       GH_TOKEN: ${{ github.token }}
@@ -177,10 +217,15 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh app 2>&1 | tee "$OUTPUT_ROOT/app.log"
+      - uses: actions/download-artifact@v4
+        if: matrix.platform == 'ios-simulator' && inputs.kernelsu_functional
+        with:
+          name: kernelsu-functional-inputs
+          path: ${{ env.WORK_ROOT }}/ksu-fixtures
       - name: Boot Android and check KernelSU config in Simulator
         id: execution
         if: matrix.platform == 'ios-simulator'
-        timeout-minutes: 35
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh test 2>&1 | tee "$OUTPUT_ROOT/execution.log"

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 from apple_test_profile import settings, validate_guest
@@ -38,6 +39,15 @@ def test(work, output):
                    TEST_RUNNER_ANDARIUM_CI_PROFILE=profile,
                    TEST_RUNNER_KERNARIUM_GUEST_MEMORY_MIB=str(configuration["guest_memory_mib"]),
                    TEST_RUNNER_KERNARIUM_VCPU_COUNT="2")
+        functional = os.environ.get("KERNELSU_FUNCTIONAL") == "1"
+        if functional:
+            app = work / "derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app"
+            run("xcrun", "simctl", "install", udid, str(app), timeout=180)
+            container = Path(subprocess.check_output(
+                ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
+            shutil.copytree(work / "ksu-fixtures", container / "Documents/KSUFixtures")
+            shutil.copy2(work / "ksu-fixtures/fixture-receipt.json", output / "ksu-fixture-receipt.json")
+            env["TEST_RUNNER_ANDARIUM_KSU_FUNCTIONAL"] = "1"
         if configuration["force_gadgets"]:
             env.update(TEST_RUNNER_ANDARIUM_JIT="0", TEST_RUNNER_KERNARIUM_EXECUTION_ENGINE="gadgets",
                        TEST_RUNNER_ANDARIUM_JIT_DEBUGGER="0")
@@ -45,22 +55,29 @@ def test(work, output):
             "-scheme", "Andarium", "-configuration", "Debug", "-derivedDataPath", str(work / "derived-simulator"),
             "-destination", "platform=iOS Simulator,id=" + udid, "-resultBundlePath", str(result),
             "-only-testing:AndariumTests/KernelSUGuestTests", "-parallel-testing-enabled", "NO",
-            "-maximum-test-execution-time-allowance", "1500", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
-            timeout=1800, check=False, cwd=work / "kernarium", env=env)
+            "-maximum-test-execution-time-allowance", "3000" if functional else "1500",
+            "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
+            timeout=3300 if functional else 1800, check=False, cwd=work / "kernarium", env=env)
         summary = json.loads(subprocess.check_output(
             ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
         (output / "xctest-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        container = Path(subprocess.check_output(
+            ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
+        if (container / "Documents/KSUResults").is_dir():
+            shutil.copytree(container / "Documents/KSUResults", output / "ksu-functional")
         execution.check_returncode()
         if summary.get("passedTests", 0) < 1 or summary.get("failedTests", 0) != 0 or summary.get("skippedTests", 0) != 0:
             raise ValueError("no completed Android boot test in xcresult")
-        container = Path(subprocess.check_output(
-            ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
         guest_evidence = json.loads((container / "Library/TestGuests/kernelsu-ci/ci-guest-evidence.json").read_text())
         (output / "guest-evidence.json").write_text(json.dumps(guest_evidence, indent=2) + "\n")
         validate_guest(guest_evidence, profile)
+        if functional:
+            from validate_ksu_functional import validate
+            validate(output / "ksu-functional/result.json")
         (output / "runtime-test.json").write_text(json.dumps({
             "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
-            "guest_config_and_selinux": "passed", "kernelsu_manager_authorization": "not-run",
+            "guest_config_and_selinux": "passed",
+            "kernelsu_manager_authorization": "passed" if functional else "not-run",
             "profile": profile, "guest_memory_mib": configuration["guest_memory_mib"],
             "cpu_engine": guest_evidence["cpu_engine"], "debugger_attached": guest_evidence["debugger_attached"],
             "memory_entitlements_absent": entitlement_audit["memory_entitlements_absent"],
