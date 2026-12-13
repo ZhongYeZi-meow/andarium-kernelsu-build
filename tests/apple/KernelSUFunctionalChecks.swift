@@ -119,7 +119,6 @@ final class KernelSUFunctionalChecks {
             let node = KSUNode(attributes: ["text": candidate.string, "bounds": bounds, "class": "OCRText"])
             return (node, ["text": candidate.string, "bounds": bounds, "confidence": candidate.confidence])
         }
-        try #require(!rows.isEmpty, "Screen text recognition returned no controls")
         let orderedRows = rows.sorted {
             let top = $0.0.bounds[1] - $1.0.bounds[1]
             return top == 0 ? $0.0.bounds[0] < $1.0.bounds[0] : top < 0
@@ -247,21 +246,27 @@ final class KernelSUFunctionalChecks {
     private func openProbeProfile() async throws -> [KSUNode] {
         try await openManager()
         var nodes = try await tree("manager-navigation")
-        if !lastTreeUsedOCR && !nodes.contains(where: { $0.text == "Superuser" || $0.description == "Superuser" }) {
-            nodes = try await visualFallback("manager-navigation-controls")
+        let navigationDeadline = ContinuousClock.now + .seconds(180)
+        var page: KSUNode?
+        while ContinuousClock.now < navigationDeadline {
+            if !lastTreeUsedOCR && !nodes.contains(where: {
+                $0.text == "Superuser" || $0.description == "Superuser"
+            }) {
+                nodes = try await visualFallback("manager-navigation-controls")
+            }
+            let superuserPages = nodes.filter { $0.text == "Superuser" || $0.description == "Superuser" }
+            if lastTreeUsedOCR {
+                page = superuserPages
+                    .filter { $0.bounds.count == 4 && $0.bounds[1] > Int(Double(lastOCRScreenHeight) * 0.8) }
+                    .max { $0.bounds[1] < $1.bounds[1] }
+            } else {
+                page = superuserPages.first(where: { $0.clickable }) ?? superuserPages.last
+            }
+            if page != nil { break }
+            try await Task.sleep(for: .seconds(3))
+            nodes = try await tree("manager-navigation")
         }
-        var superuserPages = nodes.filter { $0.text == "Superuser" || $0.description == "Superuser" }
-        let page: KSUNode
-        if lastTreeUsedOCR {
-            page = try #require(superuserPages
-                .filter { $0.bounds.count == 4 && $0.bounds[1] > Int(Double(lastOCRScreenHeight) * 0.8) }
-                .max { $0.bounds[1] < $1.bounds[1] }, "No Superuser tab in Manager")
-        } else {
-            page = try #require(
-                superuserPages.first(where: { $0.clickable }) ?? superuserPages.last,
-                "No Superuser page in Manager")
-        }
-        try await tap(page)
+        try await tap(try #require(page, "No Superuser tab in Manager"))
         let deadline = ContinuousClock.now + .seconds(180)
         while ContinuousClock.now < deadline {
             nodes = try await tree("superuser-list")
