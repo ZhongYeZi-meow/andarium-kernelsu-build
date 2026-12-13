@@ -43,6 +43,10 @@ profiles 对 `CONFIG_MODULES` 放开限制；内建 KernelSU profile 保留 Andr
 实验 IPA；Simulator 任务通过真实 Android 启动测试检查内建 KernelSU 配置及 SELinux。
 两种产物都比对 framework 中的内核字节与输入 bundle，并保存阶段日志和审计报告。
 Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不更新 accepted descriptor。
+`constrained` Simulator profile 移除两项内存 entitlement，在无调试器附着、CPU gadget
+解释执行、1536 MiB guest 内存下检查启动，并运行现有的内存权限与地址空间判定单测。
+报告检查实际启动记录和链接后的 entitlement；Simulator 不执行真机的签名、Jetsam 和地址空间限制，
+此 profile 不代表 Apple ID 自签真机验证。
 
 ## 本地检查
 

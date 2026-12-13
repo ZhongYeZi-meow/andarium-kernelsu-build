@@ -84,3 +84,28 @@ class AppleReport(unittest.TestCase):
             (output / "app-audit.json").write_text('{"status": "passed"}')
             with self.assertRaises(SystemExit):
                 self.report(output, APP_OUTCOME="success")
+
+    def test_constrained_success_requires_guest_and_policy_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d)
+            (output / "runtime-test.json").write_text('{"status": "passed"}')
+            env = {"APPLE_PLATFORM": "ios-simulator", "SIMULATOR_PROFILE": "constrained",
+                   "EXECUTION_OUTCOME": "success", "MEMORY_POLICY_OUTCOME": "success"}
+            with self.assertRaises(SystemExit):
+                self.report(output, **env)
+            (output / "guest-evidence.json").write_text(json.dumps({
+                "status": "passed", "profile": "constrained", "guest_memory_mib": 1536, "vcpus": 2,
+                "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
+                "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled"}))
+            (output / "simulator-entitlements-audit.json").write_text(json.dumps({
+                "status": "passed", "profile": "constrained", "memory_entitlements_absent": True}))
+            with self.assertRaises(SystemExit):
+                self.report(output, **env)
+            (output / "memory-policy-tests.xml").write_text(
+                '<testsuite><testcase name="platform-address-space" status="run"/>'
+                '<testcase name="platform-process-entitlements" status="run"/></testsuite>')
+            result = self.report(output, **env)
+            self.assertEqual(result["simulator_android_boot"], "passed")
+            self.assertEqual(result["memory_policy_tests"], "passed")
+            self.assertEqual(result["apple_id_signing"], "not-tested")
+            self.assertEqual(result["ios_device_enforcement"], "not-tested")

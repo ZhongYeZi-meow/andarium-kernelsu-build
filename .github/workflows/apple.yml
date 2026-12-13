@@ -14,13 +14,18 @@ on:
         type: choice
         options: [both, ios, ios-simulator]
         default: both
+      simulator_profile:
+        description: Simulator settings (constrained uses 1536 MiB, no CPU JIT or memory entitlements)
+        type: choice
+        options: [standard, constrained]
+        default: standard
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: experimental-apple-${{ inputs.kernel_run }}-${{ inputs.platform }}
+  group: experimental-apple-${{ inputs.kernel_run }}-${{ inputs.platform }}-${{ inputs.simulator_profile }}
   cancel-in-progress: false
 
 jobs:
@@ -50,6 +55,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       APPLE_PLATFORM: ${{ matrix.platform }}
+      SIMULATOR_PROFILE: ${{ inputs.simulator_profile }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       KERNEL_RUN: ${{ inputs.kernel_run }}
       GH_TOKEN: ${{ github.token }}
@@ -108,6 +114,21 @@ jobs:
         if: matrix.platform == 'ios'
         timeout-minutes: 20
         run: xcodebuild -downloadComponent MetalToolchain
+      - name: Test memory entitlement and address space decisions
+        id: memory_policy
+        if: matrix.platform == 'ios-simulator' && inputs.simulator_profile == 'constrained'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          (
+            cd "$WORK_ROOT/kernarium"
+            cmake --preset macos-unit -DPython3_EXECUTABLE="$(command -v python3)"
+            cmake --build .build/presets/macos-unit --parallel 3 \
+              --target uml_address_space_tests uml_process_entitlements_tests
+            ctest --test-dir .build/presets/macos-unit --output-on-failure --verbose \
+              --no-tests=error -R '^(platform-address-space|platform-process-entitlements)$' \
+              --output-junit "$OUTPUT_ROOT/memory-policy-tests.xml"
+          ) 2>&1 | tee "$OUTPUT_ROOT/memory-policy-tests.log"
       - name: Restore verified dependency outputs
         id: dependency_cache
         uses: actions/cache/restore@v4
@@ -173,6 +194,7 @@ jobs:
           RUNTIME_OUTCOME: ${{ steps.runtime.outcome }}
           APP_OUTCOME: ${{ steps.app.outcome }}
           EXECUTION_OUTCOME: ${{ steps.execution.outcome }}
+          MEMORY_POLICY_OUTCOME: ${{ steps.memory_policy.outcome }}
         run: |
           python3 scripts/report_apple.py --output "$OUTPUT_ROOT"
       - name: Upload IPA or runtime diagnostics

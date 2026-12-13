@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Reject mislabeled constraints and evidence without needing an Apple host."""
+from pathlib import Path
+import plistlib
+import struct
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from apple_test_profile import MEMORY_KEYS, audit, prepare, simulated_entitlements, validate_guest
+
+
+def image(entitlements):
+    payload = plistlib.dumps(entitlements)
+    offset = 32 + 152
+    header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 2, 1, 152, 0, 0)
+    segment = struct.pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0, 4096, 0,
+                          offset + len(payload), 5, 5, 1, 0)
+    section = struct.pack("<16s16sQQIIIIIIII", b"__entitlements", b"__TEXT", 0, len(payload),
+                          offset, 0, 0, 0, 0, 0, 0, 0)
+    return header + segment + section + payload
+
+
+class Profiles(unittest.TestCase):
+    def test_constrained_preparation_preserves_unrelated_entitlements_and_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            entitlement_path = work / "kernarium/Andarium/Config/Andarium.entitlements"
+            scheme = work / "kernarium/Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/Andarium.xcscheme"
+            entitlement_path.parent.mkdir(parents=True)
+            scheme.parent.mkdir(parents=True)
+            entitlement_path.write_bytes(plistlib.dumps({**dict.fromkeys(MEMORY_KEYS, True), "unrelated": True}))
+            scheme.write_text('<Scheme><TestAction selectedDebuggerIdentifier="LLDB"><Testables/></TestAction><LaunchAction marker="keep"/></Scheme>')
+            prepare(work, work, "constrained")
+            self.assertEqual(plistlib.loads(entitlement_path.read_bytes()), {"unrelated": True})
+            actions = ET.parse(scheme).getroot()
+            self.assertEqual(actions.find("TestAction").get("selectedDebuggerIdentifier"), "")
+            self.assertEqual(actions.find("LaunchAction").get("marker"), "keep")
+            self.assertIsNotNone(actions.find("TestAction/Testables"))
+
+    def test_audit_reads_actual_linked_sections_and_refuses_memory_privileges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "Andarium.app"
+            app.mkdir()
+            (app / "Andarium").write_bytes(image({"application-identifier": "test.app"}))
+            self.assertTrue(audit(app, root, "constrained")["memory_entitlements_absent"])
+            (app / "Andarium.debug.dylib").write_bytes(image({MEMORY_KEYS[0]: True}))
+            with self.assertRaises(ValueError):
+                audit(app, root, "constrained")
+            self.assertFalse(audit(app, root, "standard")["memory_entitlements_absent"])
+        for data in (b"", image({})[:50], image({})[:-10]):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                simulated_entitlements(data)
+
+    def test_resource_and_engine_evidence_cannot_be_assumed_from_launch_settings(self):
+        evidence = {"status": "passed", "profile": "constrained", "guest_memory_mib": 1536, "vcpus": 2,
+                    "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
+                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled"}
+        validate_guest(evidence, "constrained")
+        for key, wrong in (("guest_memory_mib", 2048), ("vcpus", 4), ("cpu_engine", "jit"),
+                           ("debugger_attached", True), ("profile", "standard"), ("android_boot", "0"),
+                           ("selinux", "Permissive"), ("linux_modules", "enabled")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_guest({**evidence, key: wrong}, "constrained")

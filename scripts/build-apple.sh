@@ -50,11 +50,15 @@ app)
         # Keychain needs the Simulator app's signing entitlements for ADB's key.
         # Xcode's local ad hoc identity requires no developer certificate.
         arguments+=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-)
+        python3 "$script_root/apple_test_profile.py" prepare --work "$WORK_ROOT" \
+            --output "$OUTPUT_ROOT" --profile "${SIMULATOR_PROFILE:-standard}"
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/
         xcodebuild "${arguments[@]}" build-for-testing
         app="$derived/Build/Products/Debug-iphonesimulator/Andarium.app"
         codesign --verify --deep --strict "$app"
         codesign -d --entitlements - "$app" > "$OUTPUT_ROOT/simulator-entitlements.plist"
+        python3 "$script_root/apple_test_profile.py" audit --work "$WORK_ROOT" \
+            --output "$OUTPUT_ROOT" --profile "${SIMULATOR_PROFILE:-standard}"
     else
         arguments+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
         xcodebuild "${arguments[@]}" build

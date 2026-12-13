@@ -5,15 +5,19 @@ import argparse
 import json
 import os
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 from report import file_sha256
+from apple_test_profile import settings, validate_guest
 
 
 def collect(output: Path):
     output.mkdir(parents=True, exist_ok=True)
     stages = {name: os.environ.get(name.upper() + "_OUTCOME") or "skipped"
-              for name in ("dependencies", "assets", "kernel", "runtime", "app", "execution")}
+              for name in ("dependencies", "assets", "kernel", "runtime", "app", "execution", "memory_policy")}
     platform = os.environ["APPLE_PLATFORM"]
+    profile = os.environ.get("SIMULATOR_PROFILE", "standard")
+    configuration = settings(profile)
     runtime = output / "runtime-audit.json"
     app = output / "app-audit.json"
     execution = output / "runtime-test.json"
@@ -28,12 +32,34 @@ def collect(output: Path):
             app_ok = app_ok and ipa.is_file() and ipa.stat().st_size > 0
     boot_ok = (platform == "ios-simulator" and stages["execution"] == "success" and execution.is_file()
                and json.loads(execution.read_text()).get("status") == "passed")
+    if boot_ok:
+        try:
+            validate_guest(json.loads((output / "guest-evidence.json").read_text()), profile)
+            entitlements = json.loads((output / "simulator-entitlements-audit.json").read_text())
+            boot_ok = entitlements.get("status") == "passed" and entitlements.get("profile") == profile
+            if configuration["remove_memory_entitlements"]:
+                boot_ok = boot_ok and entitlements.get("memory_entitlements_absent") is True
+        except (OSError, ValueError):
+            boot_ok = False
+    memory_policy_ok = False
+    if stages["memory_policy"] == "success":
+        try:
+            cases = ET.parse(output / "memory-policy-tests.xml").getroot().findall(".//testcase")
+            memory_policy_ok = (len(cases) == 2 and {c.get("name") for c in cases}
+                                == {"platform-address-space", "platform-process-entitlements"}
+                                and all(c.get("status") == "run" and not any(c.find(tag) is not None
+                                    for tag in ("skipped", "failure", "error")) for c in cases))
+        except (OSError, ET.ParseError):
+            memory_policy_ok = False
     result = {"schema": 1, "platform": platform, "kernel_run": os.environ["KERNEL_RUN"],
+              "simulator_profile": profile if platform == "ios-simulator" else "not-applicable",
+              "memory_policy_tests": "passed" if memory_policy_ok else "not-verified",
               "stages": stages, "runtime_framework": "passed" if runtime_ok else "not-verified",
               "application_build": "passed" if app_ok else "not-verified",
               "ipa": "built-unsigned" if app_ok and platform == "ios" and ipa.is_file() else "not-built",
               "simulator_android_boot": "passed" if boot_ok else "not-verified",
               "device_ipa_execution": "not-run", "kernelsu_manager_authorization": "not-run",
+              "apple_id_signing": "not-tested", "ios_device_enforcement": "not-tested",
               "release_eligible": False,
               "inventory": {p.name: {"size": p.stat().st_size, "sha256": file_sha256(p)}
                             for p in output.iterdir() if p.is_file() and p.name != "apple-report.json"}}
@@ -41,7 +67,9 @@ def collect(output: Path):
     print(json.dumps(result, indent=2))
     if (stages["runtime"] == "success" and not runtime_ok
             or stages["app"] == "success" and not app_ok
-            or stages["execution"] == "success" and not boot_ok):
+            or stages["execution"] == "success" and not boot_ok
+            or stages["memory_policy"] == "success" and not memory_policy_ok
+            or platform == "ios-simulator" and profile == "constrained" and boot_ok and not memory_policy_ok):
         raise SystemExit("producer success has no supporting Apple evidence")
 
 
