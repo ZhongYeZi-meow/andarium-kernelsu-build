@@ -11,8 +11,7 @@ build="$KSU_FIXTURES_OUTPUT/build"
 mkdir -p "$build/classes" "$build/dex"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 android_jar="$ANDROID_HOME/platforms/android-35/android.jar"
-ndk=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}
-test -n "$ndk"
+ndk=${KSU_ANDROID_NDK:?}
 clang="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
 "$clang" -std=c++20 -Wall -Wextra -Werror -static-libstdc++ -I "$KSU_SOURCE_ROOT" \
     "$root/tests/android/ksu_probe.cpp" -o "$KSU_FIXTURES_OUTPUT/ksu-probe"

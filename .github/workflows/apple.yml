@@ -59,6 +59,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
+        if: inputs.kernelsu_functional
       - name: Build ordinary app and UAPI test fixtures
         if: inputs.kernelsu_functional
         env:
@@ -66,7 +68,8 @@ jobs:
           KSU_SOURCE_ROOT: ${{ runner.temp }}/official-kernelsu
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973'
+          export KSU_ANDROID_NDK="$ANDROID_HOME/ndk/27.0.12077973"
           python3 scripts/prepare_ksu_fixtures.py prepare --output "$KSU_FIXTURES_OUTPUT" --source "$KSU_SOURCE_ROOT"
           bash scripts/build-ksu-fixtures.sh
       - uses: actions/upload-artifact@v4
