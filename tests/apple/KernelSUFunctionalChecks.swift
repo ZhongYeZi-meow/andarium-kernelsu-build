@@ -29,7 +29,6 @@ final class KernelSUFunctionalChecks {
     private let operations: AdbGuestOperations
     private let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var output: URL { documents.appendingPathComponent("KSUResults") }
-    private var fixtures: URL { documents.appendingPathComponent("KSUFixtures") }
     private var sequence = 0
     private var evidence: [String: Any] = [
         "status": "running", "manager_package": "me.weishu.kernelsu", "manager_unmodified": true,
@@ -39,6 +38,11 @@ final class KernelSUFunctionalChecks {
     ]
 
     init(operations: AdbGuestOperations) { self.operations = operations }
+
+    private func fixture(_ name: String, _ ext: String) throws -> URL {
+        try #require(Bundle(for: KernelSUFunctionalChecks.self).url(forResource: name, withExtension: ext),
+                     "Missing bundled test fixture: \(name).\(ext)")
+    }
 
     private func save() throws {
         let data = try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])
@@ -200,13 +204,13 @@ final class KernelSUFunctionalChecks {
         do {
             let uid = try await shell("id; getprop ro.build.type; getprop ro.debuggable; getenforce", name: "initial-identity")
             try #require(uid.text.contains("uid=2000(shell)") && uid.text.contains("Enforcing"))
-            try await push(fixtures.appendingPathComponent("ksu-probe"), to: "/data/local/tmp/ksu-ci-probe")
+            try await push(fixture("ksu-probe", "bin"), to: "/data/local/tmp/ksu-ci-probe")
             let uapi = try await shell("/data/local/tmp/ksu-ci-probe", name: "uapi-probe")
             let info = try #require(try JSONSerialization.jsonObject(with: uapi.stdout) as? [String: Any])
             try #require(info["status"] as? String == "passed")
             try note("uapi", info)
-            try await operations.installApk(at: fixtures.appendingPathComponent("ksu-ci-probe.apk")) { _ in }
-            try await operations.installApk(at: fixtures.appendingPathComponent("KernelSU_v3.3.2_32767-release.apk")) { _ in }
+            try await operations.installApk(at: fixture("ksu-ci-probe", "apk")) { _ in }
+            try await operations.installApk(at: fixture("KernelSU_v3.3.2_32767-release", "apk")) { _ in }
             try await Task.sleep(for: .seconds(5))
             try await openManager()
             try note("manager_identification", "passed")

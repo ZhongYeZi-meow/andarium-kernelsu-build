@@ -81,6 +81,7 @@ jobs:
           name: kernelsu-functional-inputs
           path: |
             ${{ runner.temp }}/ksu-fixtures/*.apk
+            ${{ runner.temp }}/ksu-fixtures/*.idsig
             ${{ runner.temp }}/ksu-fixtures/ksud-aarch64-linux-android
             ${{ runner.temp }}/ksu-fixtures/ksu-probe
             ${{ runner.temp }}/ksu-fixtures/*.json
@@ -217,17 +218,17 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh runtime 2>&1 | tee "$OUTPUT_ROOT/runtime.log"
+      - uses: actions/download-artifact@v4
+        if: matrix.platform == 'ios-simulator' && inputs.kernelsu_functional
+        with:
+          name: kernelsu-functional-inputs
+          path: ${{ env.WORK_ROOT }}/ksu-fixtures
       - name: Build Andarium and package device IPA
         id: app
         timeout-minutes: 40
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh app 2>&1 | tee "$OUTPUT_ROOT/app.log"
-      - uses: actions/download-artifact@v4
-        if: matrix.platform == 'ios-simulator' && inputs.kernelsu_functional
-        with:
-          name: kernelsu-functional-inputs
-          path: ${{ env.WORK_ROOT }}/ksu-fixtures
       - name: Boot Android and check KernelSU config in Simulator
         id: execution
         if: matrix.platform == 'ios-simulator'

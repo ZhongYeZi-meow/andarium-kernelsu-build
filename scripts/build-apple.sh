@@ -54,6 +54,11 @@ app)
             --output "$OUTPUT_ROOT" --profile "${SIMULATOR_PROFILE:-standard}"
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/
         cp "$script_root/../tests/apple/KernelSUFunctionalChecks.swift" Andarium/AndariumTests/
+        if [ "${KERNELSU_FUNCTIONAL:-0}" = 1 ]; then
+            cp "$WORK_ROOT/ksu-fixtures/ksu-probe" Andarium/AndariumTests/ksu-probe.bin
+            cp "$WORK_ROOT/ksu-fixtures/ksu-ci-probe.apk" Andarium/AndariumTests/
+            cp "$WORK_ROOT/ksu-fixtures/KernelSU_v3.3.2_32767-release.apk" Andarium/AndariumTests/
+        fi
         xcodebuild "${arguments[@]}" build-for-testing
         app="$derived/Build/Products/Debug-iphonesimulator/Andarium.app"
         codesign --verify --deep --strict "$app"

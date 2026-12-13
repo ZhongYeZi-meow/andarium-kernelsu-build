@@ -41,11 +41,6 @@ def test(work, output):
                    TEST_RUNNER_KERNARIUM_VCPU_COUNT="2")
         functional = os.environ.get("KERNELSU_FUNCTIONAL") == "1"
         if functional:
-            app = work / "derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app"
-            run("xcrun", "simctl", "install", udid, str(app), timeout=180)
-            container = Path(subprocess.check_output(
-                ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
-            shutil.copytree(work / "ksu-fixtures", container / "Documents/KSUFixtures")
             shutil.copy2(work / "ksu-fixtures/fixture-receipt.json", output / "ksu-fixture-receipt.json")
             env["TEST_RUNNER_ANDARIUM_KSU_FUNCTIONAL"] = "1"
         if configuration["force_gadgets"]:
