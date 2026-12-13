@@ -183,7 +183,7 @@ final class KernelSUFunctionalChecks {
                 try #require(value["root"] as? Bool == expectRoot, "\(phase): \(value)")
                 if expectRoot {
                     let text = value["output"] as? String ?? ""
-                    try #require(text.contains("uid=0(root)") && text.contains("u:r:su:s0") && text.contains("Enforcing"))
+                    try #require(text.contains("uid=0(root)") && text.contains("u:r:ksu:s0") && text.contains("Enforcing"))
                 }
                 return value
             }

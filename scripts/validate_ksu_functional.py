@@ -27,7 +27,7 @@ def validate(path: Path):
             raise ValueError("ordinary-app authorization evidence missing: " + key)
         caller_uids.add(probe["caller_uid"])
         if root and (probe.get("exit_code") != 0 or not all(marker in probe.get("output", "")
-                    for marker in ("uid=0(root)", "u:r:su:s0", "Enforcing"))):
+                    for marker in ("uid=0(root)", "u:r:ksu:s0", "Enforcing"))):
             raise ValueError("su did not demonstrate root under enforcing SELinux")
         if not root and (probe.get("exit_code") == 0 or "uid=0(root)" in probe.get("output", "")):
             raise ValueError("a denied app still ran a root command")

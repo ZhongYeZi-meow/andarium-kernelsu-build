@@ -20,7 +20,7 @@ class FunctionalEvidence(unittest.TestCase):
                                      ("root_revocation", "revoked", False)):
             result[key] = {"status": "completed", "phase": phase, "root": allowed, "caller_uid": 10234,
                            "caller_context": "u:r:untrusted_app:s0:c1,c2", "exit_code": 0 if allowed else -1,
-                           "output": "uid=0(root)\nu:r:su:s0\nEnforcing" if allowed else "Permission denied"}
+                           "output": "uid=0(root)\nu:r:ksu:s0\nEnforcing" if allowed else "Permission denied"}
         return result
 
     def check(self, result):
