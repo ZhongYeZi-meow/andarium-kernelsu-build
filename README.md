@@ -47,10 +47,16 @@ Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不
 解释执行、1536 MiB guest 内存下检查启动，并运行现有的内存权限与地址空间判定单测。
 报告检查实际启动记录和链接后的 entitlement；Simulator 不执行真机的签名、Jetsam 和地址空间限制，
 此 profile 不代表 Apple ID 自签真机验证。
+`roomy` profile 将 guest 内存增至 3072 MiB，仍使用 2 个 vCPU、gadget 引擎、无调试器
+和无额外内存 entitlement，用于比较更充足内存下的功能结果；同样不代表真机可用额度。
 启用 `kernelsu_functional` 时，CI 安装固定官方签名的 Manager 和普通权限测试 APK，
 检查驱动 IOCTL、未授权访问拒绝，以及 Manager 界面的授权、`su`、撤销闭环。
 用户态输入由 `kernelsu-userspace.lock.json` 固定并验证与内核的 UAPI、ksud 源码一致；
 只有完整闭环的实际结果才标记 Manager 授权通过。
+首次启动的 System UI 无响应弹窗会留存截图、内存和事件日志，再最多点击三次 Wait；
+不会跳过 Manager 状态、普通应用 UID 或授权/撤销检查。
+
+18 Pro Max 512 GB 的真机初始配置建议见 [设备资源配置](docs/device-resource-budget.md)。
 
 ## 本地检查
 

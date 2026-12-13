@@ -38,7 +38,7 @@ def test(work, output):
                    TEST_RUNNER_KERNARIUM_AUDIO_OUTPUT="null", TEST_RUNNER_ANDARIUM_HAPTICS="0",
                    TEST_RUNNER_ANDARIUM_CI_PROFILE=profile,
                    TEST_RUNNER_KERNARIUM_GUEST_MEMORY_MIB=str(configuration["guest_memory_mib"]),
-                   TEST_RUNNER_KERNARIUM_VCPU_COUNT="2")
+                   TEST_RUNNER_KERNARIUM_VCPU_COUNT=str(configuration["vcpus"]))
         functional = os.environ.get("KERNELSU_FUNCTIONAL") == "1"
         if functional:
             shutil.copy2(work / "ksu-fixtures/fixture-receipt.json", output / "ksu-fixture-receipt.json")
@@ -60,11 +60,13 @@ def test(work, output):
             ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
         if (container / "Documents/KSUResults").is_dir():
             shutil.copytree(container / "Documents/KSUResults", output / "ksu-functional")
+        guest_path = container / "Library/TestGuests/kernelsu-ci/ci-guest-evidence.json"
+        if guest_path.is_file():
+            shutil.copy2(guest_path, output / "guest-evidence.json")
         execution.check_returncode()
         if summary.get("passedTests", 0) < 1 or summary.get("failedTests", 0) != 0 or summary.get("skippedTests", 0) != 0:
             raise ValueError("no completed Android boot test in xcresult")
-        guest_evidence = json.loads((container / "Library/TestGuests/kernelsu-ci/ci-guest-evidence.json").read_text())
-        (output / "guest-evidence.json").write_text(json.dumps(guest_evidence, indent=2) + "\n")
+        guest_evidence = json.loads((output / "guest-evidence.json").read_text())
         validate_guest(guest_evidence, profile)
         if functional:
             from validate_ksu_functional import validate

@@ -15,9 +15,9 @@ on:
         options: [both, ios, ios-simulator]
         default: both
       simulator_profile:
-        description: Simulator settings (constrained uses 1536 MiB, no CPU JIT or memory entitlements)
+        description: Simulator settings (constrained 1536 MiB / roomy 3072 MiB; both without CPU JIT or memory entitlements)
         type: choice
-        options: [standard, constrained]
+        options: [standard, constrained, roomy]
         default: standard
       kernelsu_functional:
         description: Install official Manager and test root grant/revocation in the Android guest
@@ -163,7 +163,7 @@ jobs:
         run: xcodebuild -downloadComponent MetalToolchain
       - name: Test memory entitlement and address space decisions
         id: memory_policy
-        if: matrix.platform == 'ios-simulator' && inputs.simulator_profile == 'constrained'
+        if: matrix.platform == 'ios-simulator' && inputs.simulator_profile != 'standard'
         timeout-minutes: 15
         run: |
           set -euo pipefail

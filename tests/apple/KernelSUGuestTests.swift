@@ -14,8 +14,7 @@ struct KernelSUGuestTests {
         let environment = ProcessInfo.processInfo.environment
         try #require(environment["ANDARIUM_GUEST_INSTANCE"] == "kernelsu-ci")
         let profile = try #require(environment["ANDARIUM_CI_PROFILE"])
-        try #require(["standard", "constrained"].contains(profile))
-        let expectedMemory = profile == "constrained" ? 1536 : 2048
+        let expectedMemory = try #require(["standard": 2048, "constrained": 1536, "roomy": 3072][profile])
         let directory = AppEntry.guestDirectory(instance: "kernelsu-ci")
         try await withAndroidGuest { model, operations in
             try #require(model.guest?.memoryMiB == expectedMemory)
@@ -30,7 +29,7 @@ struct KernelSUGuestTests {
             let count = UInt32(mib.count)
             try #require(sysctl(&mib, count, &process, &size, nil, 0) == 0)
             let debuggerAttached = (process.kp_proc.p_flag & P_TRACED) != 0
-            if profile == "constrained" {
+            if profile != "standard" {
                 try #require(model.jitPolicy.keepsGadgets)
                 try #require(driver.statedEngine == .gadgets)
                 try #require(start.engine == .gadgets)

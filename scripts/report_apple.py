@@ -79,7 +79,7 @@ def collect(output: Path):
             or stages["app"] == "success" and not app_ok
             or stages["execution"] == "success" and not boot_ok
             or stages["memory_policy"] == "success" and not memory_policy_ok
-            or platform == "ios-simulator" and profile == "constrained" and boot_ok and not memory_policy_ok
+            or platform == "ios-simulator" and configuration["remove_memory_entitlements"] and boot_ok and not memory_policy_ok
             or functional_requested and boot_ok and not functional_ok):
         raise SystemExit("producer success has no supporting Apple evidence")
 

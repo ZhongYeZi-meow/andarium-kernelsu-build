@@ -25,20 +25,23 @@ def image(entitlements):
 
 class Profiles(unittest.TestCase):
     def test_constrained_preparation_preserves_unrelated_entitlements_and_actions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            entitlement_path = work / "kernarium/Andarium/Config/Andarium.entitlements"
-            scheme = work / "kernarium/Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/Andarium.xcscheme"
-            entitlement_path.parent.mkdir(parents=True)
-            scheme.parent.mkdir(parents=True)
-            entitlement_path.write_bytes(plistlib.dumps({**dict.fromkeys(MEMORY_KEYS, True), "unrelated": True}))
-            scheme.write_text('<Scheme><TestAction selectedDebuggerIdentifier="LLDB"><Testables/></TestAction><LaunchAction marker="keep"/></Scheme>')
-            prepare(work, work, "constrained")
-            self.assertEqual(plistlib.loads(entitlement_path.read_bytes()), {"unrelated": True})
-            actions = ET.parse(scheme).getroot()
-            self.assertEqual(actions.find("TestAction").get("selectedDebuggerIdentifier"), "")
-            self.assertEqual(actions.find("LaunchAction").get("marker"), "keep")
-            self.assertIsNotNone(actions.find("TestAction/Testables"))
+        for profile in ("constrained", "roomy"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
+                self.check_preparation(Path(directory), profile)
+
+    def check_preparation(self, work, profile):
+        entitlement_path = work / "kernarium/Andarium/Config/Andarium.entitlements"
+        scheme = work / "kernarium/Andarium/Andarium.xcodeproj/xcshareddata/xcschemes/Andarium.xcscheme"
+        entitlement_path.parent.mkdir(parents=True)
+        scheme.parent.mkdir(parents=True)
+        entitlement_path.write_bytes(plistlib.dumps({**dict.fromkeys(MEMORY_KEYS, True), "unrelated": True}))
+        scheme.write_text('<Scheme><TestAction selectedDebuggerIdentifier="LLDB"><Testables/></TestAction><LaunchAction marker="keep"/></Scheme>')
+        prepare(work, work, profile)
+        self.assertEqual(plistlib.loads(entitlement_path.read_bytes()), {"unrelated": True})
+        actions = ET.parse(scheme).getroot()
+        self.assertEqual(actions.find("TestAction").get("selectedDebuggerIdentifier"), "")
+        self.assertEqual(actions.find("LaunchAction").get("marker"), "keep")
+        self.assertIsNotNone(actions.find("TestAction/Testables"))
 
     def test_audit_reads_actual_linked_sections_and_refuses_memory_privileges(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,6 +53,8 @@ class Profiles(unittest.TestCase):
             (app / "Andarium.debug.dylib").write_bytes(image({MEMORY_KEYS[0]: True}))
             with self.assertRaises(ValueError):
                 audit(app, root, "constrained")
+            with self.assertRaises(ValueError):
+                audit(app, root, "roomy")
             self.assertFalse(audit(app, root, "standard")["memory_entitlements_absent"])
         for data in (b"", image({})[:50], image({})[:-10]):
             with self.subTest(size=len(data)), self.assertRaises(ValueError):
@@ -65,3 +70,13 @@ class Profiles(unittest.TestCase):
                            ("selinux", "Permissive"), ("linux_modules", "enabled")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_guest({**evidence, key: wrong}, "constrained")
+
+    def test_roomy_requires_actual_three_gib_without_relaxing_engine_checks(self):
+        evidence = {"status": "passed", "profile": "roomy", "guest_memory_mib": 3072, "vcpus": 2,
+                    "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
+                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled"}
+        validate_guest(evidence, "roomy")
+        for key, wrong in (("guest_memory_mib", 1536), ("guest_memory_mib", 4096), ("vcpus", 4),
+                           ("cpu_engine", "jit"), ("debugger_attached", True), ("selinux", "Permissive")):
+            with self.subTest(key=key, value=wrong), self.assertRaises(ValueError):
+                validate_guest({**evidence, key: wrong}, "roomy")

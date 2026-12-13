@@ -12,14 +12,15 @@ MEMORY_KEYS = (
     "com.apple.developer.kernel.increased-memory-limit",
     "com.apple.developer.kernel.extended-virtual-addressing",
 )
+PROFILE_MEMORY_MIB = {"standard": 2048, "constrained": 1536, "roomy": 3072}
 
 
 def settings(profile):
-    if profile not in ("standard", "constrained"):
+    if profile not in PROFILE_MEMORY_MIB:
         raise ValueError(f"unknown Simulator profile: {profile}")
-    return {"profile": profile, "guest_memory_mib": 1536 if profile == "constrained" else 2048,
-            "vcpus": 2, "force_gadgets": profile == "constrained",
-            "remove_memory_entitlements": profile == "constrained",
+    return {"profile": profile, "guest_memory_mib": PROFILE_MEMORY_MIB[profile],
+            "vcpus": 2, "force_gadgets": profile != "standard",
+            "remove_memory_entitlements": profile != "standard",
             "ios_device_enforcement": "not-tested", "apple_id_signing": "not-tested"}
 
 
@@ -89,7 +90,7 @@ def audit(app, output, profile):
         raise ValueError("no linked Simulator entitlements found")
     if configuration["remove_memory_entitlements"]:
         if any(key in values for entries in dictionaries.values() for values in entries for key in MEMORY_KEYS):
-            raise ValueError("constrained Simulator still carries memory entitlements")
+            raise ValueError(f"{profile} Simulator still carries memory entitlements")
     result = {"status": "passed", "profile": profile, "linked_entitlements": dictionaries,
               "memory_entitlements_absent": not any(values.get(key) for entries in dictionaries.values()
                                                     for values in entries for key in MEMORY_KEYS),
@@ -106,7 +107,7 @@ def validate_guest(evidence, profile):
         raise ValueError("guest ran with different resource settings")
     if configuration["force_gadgets"] and (evidence.get("cpu_engine") != "gadgets"
                                           or evidence.get("debugger_attached") is not False):
-        raise ValueError("constrained test needs the gadget engine with no debugger")
+        raise ValueError(f"{profile} test needs the gadget engine with no debugger")
     if (evidence.get("android_boot") != "1" or evidence.get("selinux") != "Enforcing"
             or evidence.get("ksu_config") != "builtin" or evidence.get("linux_modules") != "disabled"):
         raise ValueError("guest boot, KernelSU config or SELinux evidence is incomplete")
@@ -117,7 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("prepare", "audit"))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--profile", choices=("standard", "constrained"), required=True)
+    parser.add_argument("--profile", choices=tuple(PROFILE_MEMORY_MIB), required=True)
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(args.work, args.output, args.profile)

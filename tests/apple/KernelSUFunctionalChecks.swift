@@ -30,6 +30,7 @@ final class KernelSUFunctionalChecks {
     private let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var output: URL { documents.appendingPathComponent("KSUResults") }
     private var sequence = 0
+    private var systemUIWaits = 0
     private var evidence: [String: Any] = [
         "status": "running", "manager_package": "me.weishu.kernelsu", "manager_unmodified": true,
         "manager_identification": "not-run", "userspace_installation": "not-run", "uapi": "not-run",
@@ -84,7 +85,7 @@ final class KernelSUFunctionalChecks {
         }
     }
 
-    private func tree(_ name: String) async throws -> [KSUNode] {
+    private func tree(_ name: String, recoverSystemUI: Bool = true) async throws -> [KSUNode] {
         sequence += 1
         let result = try await shell(
             "uiautomator dump /data/local/tmp/ksu-ci-window.xml >/dev/null && cat /data/local/tmp/ksu-ci-window.xml",
@@ -94,6 +95,23 @@ final class KernelSUFunctionalChecks {
         parser.delegate = delegate
         try #require(parser.parse(), "Android UI hierarchy did not parse")
         try #require(!delegate.nodes.isEmpty, "Android UI hierarchy was empty")
+        // First boot under the software renderer can leave a System UI ANR
+        // over a healthy Manager. Keep the evidence and use Android's Wait
+        // button; never dismiss a Manager/probe crash or change root policy.
+        if recoverSystemUI,
+           delegate.nodes.contains(where: { $0.attributes["resource-id"] == "android:id/alertTitle"
+               && $0.text == "System UI isn't responding" }),
+           let wait = delegate.nodes.first(where: { $0.attributes["resource-id"] == "android:id/aerr_wait" }) {
+            try #require(systemUIWaits < 3, "System UI remained unresponsive after three Wait actions")
+            systemUIWaits += 1
+            let diagnostic = "system-ui-anr-\(systemUIWaits)"
+            await screenshot(diagnostic)
+            _ = try? await shell("logcat -b events -d -t 300; cat /proc/meminfo; cat /proc/pressure/memory",
+                                 name: diagnostic, seconds: 30)
+            try note("system_ui_wait_actions", systemUIWaits)
+            try await tap(wait)
+            return try await tree(name, recoverSystemUI: true)
+        }
         return delegate.nodes
     }
 
@@ -204,6 +222,8 @@ final class KernelSUFunctionalChecks {
         do {
             let uid = try await shell("id; getprop ro.build.type; getprop ro.debuggable; getenforce", name: "initial-identity")
             try #require(uid.text.contains("uid=2000(shell)") && uid.text.contains("Enforcing"))
+            _ = try await shell("cat /proc/meminfo; cat /proc/pressure/memory; wm size; wm density",
+                                name: "initial-resources")
             try await push(fixture("ksu-probe", "bin"), to: "/data/local/tmp/ksu-ci-probe")
             let uapi = try await shell("/data/local/tmp/ksu-ci-probe", name: "uapi-probe")
             let info = try #require(try JSONSerialization.jsonObject(with: uapi.stdout) as? [String: Any])
@@ -233,9 +253,9 @@ final class KernelSUFunctionalChecks {
             evidence["status"] = "failed"
             evidence["error"] = String(describing: error)
             try? save()
-            _ = try? await tree("failure")
+            _ = try? await tree("failure", recoverSystemUI: false)
             await screenshot("failure")
-            _ = try? await shell("logcat -d -t 600; dmesg | tail -n 200", name: "failure-log", seconds: 40)
+            _ = try? await shell("logcat -b all -d -t 3000; dmesg | tail -n 200", name: "failure-log", seconds: 40)
             throw error
         }
     }
