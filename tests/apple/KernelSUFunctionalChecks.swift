@@ -70,12 +70,32 @@ final class KernelSUFunctionalChecks {
         print("KERNELSU_FUNCTIONAL: \(key)=\(value)")
     }
 
+    private func stage(_ value: String) throws {
+        evidence["last_stage"] = value
+        try save()
+        print("KERNELSU_FUNCTIONAL_STAGE: \(value)")
+    }
+
     private func shell(_ command: String, name: String, seconds: Int = 60) async throws -> ShellResult {
-        let result = try await operations.shell(command, limit: .seconds(seconds))
-        try result.stdout.write(to: output.appendingPathComponent(name + ".stdout"))
-        try result.stderr.write(to: output.appendingPathComponent(name + ".stderr"))
-        try #require(result.exitCode == 0, "\(name): \(result.text)")
-        return result
+        try stage("shell:\(name)")
+        let started = ContinuousClock.now
+        do {
+            let result = try await operations.shell(command, limit: .seconds(seconds))
+            try result.stdout.write(to: output.appendingPathComponent(name + ".stdout"))
+            try result.stderr.write(to: output.appendingPathComponent(name + ".stderr"))
+            try #require(result.exitCode == 0, "\(name): \(result.text)")
+            evidence["last_completed_shell"] = name
+            evidence["last_shell_elapsed"] = String(describing: started.duration(to: .now))
+            try save()
+            return result
+        } catch {
+            evidence["last_error_stage"] = "shell:\(name)"
+            evidence["last_error"] = String(describing: error)
+            evidence["last_shell_elapsed"] = String(describing: started.duration(to: .now))
+            try? save()
+            try? Data(String(describing: error).utf8).write(to: output.appendingPathComponent(name + ".error"), options: .atomic)
+            throw error
+        }
     }
 
     private func push(_ local: URL, to path: String) async throws {
@@ -230,8 +250,12 @@ final class KernelSUFunctionalChecks {
     }
 
     private func openManager() async throws {
-        _ = try await shell("am force-stop me.weishu.kernelsu; am start -W -n me.weishu.kernelsu/.ui.MainActivity",
-                            name: "manager-start", seconds: 90)
+        // Keep process teardown separate from activity launch so a slow ActivityManager
+        // operation cannot hide which command stalled. `-W` waits for the first frame,
+        // which can exceed the shell deadline while this first boot is under load.
+        _ = try await shell("am force-stop me.weishu.kernelsu", name: "manager-force-stop", seconds: 90)
+        _ = try await shell("am start -n me.weishu.kernelsu/.ui.MainActivity", name: "manager-start", seconds: 45)
+        try stage("manager-ui-ready-check")
         let deadline = ContinuousClock.now + .seconds(180)
         while ContinuousClock.now < deadline {
             var nodes = try await tree("manager-home")
@@ -397,11 +421,13 @@ final class KernelSUFunctionalChecks {
     }
 
     private func installProbeAndGrant() async throws {
+        try stage("push-uapi-probe")
         try await push(fixture("ksu-probe", "bin"), to: "/data/local/tmp/ksu-ci-probe")
         let uapi = try await shell("/data/local/tmp/ksu-ci-probe", name: "uapi-probe")
         let info = try #require(try JSONSerialization.jsonObject(with: uapi.stdout) as? [String: Any])
         try #require(info["status"] as? String == "passed")
         try note("uapi", info)
+        try stage("install-probe-apk")
         try await operations.installApk(at: fixture("ksu-ci-probe", "apk")) { _ in }
         // The shipping app must install its own Manager. Never repair an installation in the test.
         let manager = try await shell("pm list packages --show-versioncode me.weishu.kernelsu", name: "bundled-manager")
