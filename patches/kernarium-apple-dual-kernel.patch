@@ -301,7 +301,7 @@ index a95088fb1b46b5d89e43d4bdfcaf4a12b6dc8980..f8da0e3c1604e4fa09924dba1fec563f
                  NoticeCard(
                      symbol: RootRow.symbol, color: .orange,
 diff --git a/Andarium/Andarium/Shared/Model+Root.swift b/Andarium/Andarium/Shared/Model+Root.swift
-index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf3244525c28f62 100644
+index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..74bf9f0405c447df030244773953e76e44335c9d 100644
 --- a/Andarium/Andarium/Shared/Model+Root.swift
 +++ b/Andarium/Andarium/Shared/Model+Root.swift
 @@ -4,7 +4,7 @@ import AndariumCore
@@ -423,7 +423,7 @@ index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf32445
          guard rootAppReinstallOffered else { return }
          guest?.root.forgetApp()
          rootPeriod &+= 1
-@@ -232,44 +243,37 @@ extension AppModel {
+@@ -232,44 +243,69 @@ extension AppModel {
          start(.normal)
      }
  
@@ -454,6 +454,38 @@ index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf32445
          return driver.rootRelease != nil && driver.rootApkURL != nil
      }
  
++    /// Keep early markers in memory even when the user exports a report much later.
++    /// No wait on the boot path, and no reads on stock or recovery boots.
++    func sampleManagerStartup() {
++        guard safeBootRun != bootRun, bootedRooted, managerStartup == nil else { return }
++        let run = bootRun
++        managerStartup = ManagerStartupReport()
++        managerSampling = Task { @MainActor [weak self] in
++            for delay in [1, 9, 30, 80] {
++                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
++                guard self?.bootRun == run, !Task.isCancelled else { return }
++                _ = await self?.managerStartupEntry(for: run)
++            }
++        }
++    }
++
++    func managerStartupEntry(for run: Int) async -> BugReportArchive.Entry? {
++        guard bootRun == run, managerStartup != nil, !Task.isCancelled else { return nil }
++        // A report export can arrive during a scheduled read. Share its result
++        // so snapshots cannot finish out of order or open duplicate adb sessions.
++        if managerRead == nil, let shell = driver?.guestShell {
++            managerRead = Task { @MainActor [weak self] in
++                let snapshot = await ManagerStartupReport.sample(shell: shell)
++                guard let self, self.bootRun == run, !Task.isCancelled else { return }
++                self.managerStartup?.merge(snapshot)
++                self.managerRead = nil
++            }
++        }
++        await managerRead?.value
++        guard bootRun == run, !Task.isCancelled else { return nil }
++        return managerStartup?.entry
++    }
++
      /// After Android has booted and before the boot screen ends: with root,
 -    /// asks the guest whether the official Magisk app is there and puts it in
 +    /// asks the guest whether the official KernelSU Manager is there and puts it in
@@ -476,7 +508,7 @@ index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf32445
          // The step belongs to this boot and to the period of the switch it
          // began in: a Stop, a restart or a later start moves `bootRun`, a change
          // of the switch moves `rootPeriod`, and nothing it finds after either
-@@ -311,7 +315,7 @@ extension AppModel {
+@@ -311,7 +347,7 @@ extension AppModel {
          }
      }
  
@@ -485,7 +517,7 @@ index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf32445
      /// only when it changes.
      private func foundApp(absentKept: Bool) {
          guard guest?.root.on == true, guest?.root.appAbsentKept != absentKept else { return }
-@@ -319,19 +323,10 @@ extension AppModel {
+@@ -319,19 +355,10 @@ extension AppModel {
          persistNow()
      }
  
@@ -507,7 +539,7 @@ index 42d4d75a434f6743f3a7b12c880bada4b68cb7c6..f7a24d03f398956d84d51bf45bf32445
 -    }
  }
 diff --git a/Andarium/Andarium/Shared/Model.swift b/Andarium/Andarium/Shared/Model.swift
-index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96371e4e7a 100644
+index e169292034bb43c32de1820afc87f30307790db8..3ef77d34ecbcdcb9fa97f82badf79b47dc970551 100644
 --- a/Andarium/Andarium/Shared/Model.swift
 +++ b/Andarium/Andarium/Shared/Model.swift
 @@ -1128,7 +1128,7 @@ final class AppModel {
@@ -519,7 +551,7 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
      /// The device application reads it from the staged release; nothing else
      /// sets it.
      var rootAvailable = false
-@@ -1156,23 +1156,23 @@ final class AppModel {
+@@ -1156,23 +1156,34 @@ final class AppModel {
      /// The alert that asks before a safe start is up (`Model+Root.swift`).
      var rootSafeStartAlertShowing = false
      /// The boot of `bootRun` that the person started in safe mode: Android's
@@ -540,14 +572,26 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
 +    /// Counts the starts, restarts and run ends of the guest: a KernelSU Manager
      /// step belongs to the boot it began in and changes nothing of Home or
      /// the boot screen once this number has moved (`runRootAppStep`).
-     private(set) var bootRun = 0
+-    private(set) var bootRun = 0
++    private(set) var bootRun = 0 {
++        didSet {
++            managerSampling?.cancel()
++            managerSampling = nil
++            managerRead?.cancel()
++            managerRead = nil
++            managerStartup = nil
++        }
++    }
++    @ObservationIgnored var managerSampling: Task<Void, Never>?
++    @ObservationIgnored var managerRead: Task<Void, Never>?
++    @ObservationIgnored var managerStartup: ManagerStartupReport?
      /// Counts the changes of the Root switch and of what pauses it: a result
 -    /// of a Magisk app step belongs to the period of the switch it began in,
 +    /// of a KernelSU Manager step belongs to the period of the switch it began in,
      /// as well as to its boot (`runRootAppStep`).
      @ObservationIgnored
      var rootPeriod = 0
-@@ -1190,11 +1190,11 @@ final class AppModel {
+@@ -1190,11 +1201,11 @@ final class AppModel {
      /// again" does not read it again.
      @ObservationIgnored
      var runRecordHeld = false
@@ -561,7 +605,7 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
      /// Settings' "Use the pointer as touch": the system pointer's clicks are the
      /// guest's touches and the guest has no mouse. Kept for the install
      /// (`PointerPreference`); off, Android sees a mouse with its own cursor.
-@@ -1652,9 +1652,9 @@ final class AppModel {
+@@ -1652,9 +1663,9 @@ final class AppModel {
          }
          print("Andarium: \(previous.record.summary)")
          if guest != nil, let notice = previous.notice { self.notice = notice }
@@ -573,7 +617,7 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
          // guest kernel's panic ends the process, so no run end is seen
          // (`RootFallbackRule`). The record stays where it is until the pause
          // is saved.
-@@ -1729,8 +1729,12 @@ final class AppModel {
+@@ -1729,8 +1740,12 @@ final class AppModel {
      /// (`applyRootFallback`) does not go on as if it were saved.
      @discardableResult
      func persistNow() -> Bool {
@@ -587,7 +631,32 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
          do {
              try driver.save(guest)
              return true
-@@ -2570,8 +2574,31 @@ final class AppModel {
+@@ -2244,10 +2259,14 @@ final class AppModel {
+     /// and the host's records and the guest's counters inside it.
+     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
+         let root = rootReportEntry()
++        let reportBoot = bootRun
+         let location = locationReportEntry()
+         let bluetooth = driver?.bluetoothReportEntry()
+         let entitlements = EntitlementReport.entry(host.memoryEntitlements)
+-        return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
++        return { [weak self, driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
++            // Snapshot before dumpstate can displace the app's startup messages.
++            let startup = await self?.managerStartupEntry(for: reportBoot)
++            try Task.checkCancellation()
+             let file = if let driver, !plays {
+                 try await driver.createBugReport(update: update)
+             } else {
+@@ -2257,7 +2276,7 @@ final class AppModel {
+             // Android's own report.
+             if let diagnosticsDirectory {
+                 let stalls = await driver?.guestStallFiles() ?? []
+-                let guest = stalls + [root, location, bluetooth, entitlements].compactMap { $0 }
++                let guest = stalls + [root, startup, location, bluetooth, entitlements].compactMap { $0 }
+                 let earlierRun = driver?.retiredAnEarlierRun ?? false
+                 _ = await Task.detached(priority: .userInitiated) {
+                     BugReportAttachments.attach(
+@@ -2570,8 +2589,31 @@ final class AppModel {
          // Without it saved, no run begins (the alert says why).
          saveRootStateIfPending()
          guard !rootStateUnsaved else { return }
@@ -620,7 +689,7 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
              // A call to StikDebug that is still waiting ends with the start.
              endStikDebugWait()
              // A request to open an Android app that waited for this answer starts with it.
-@@ -2582,12 +2609,8 @@ final class AppModel {
+@@ -2582,12 +2624,8 @@ final class AppModel {
              bootTracker = BootTracker()
              bootStartedUnfinished = driver?.firstBootPending() ?? false
              beginLocationRun()
@@ -635,7 +704,7 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
              // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
              bootRecord = BootRecordBinding(
                  processID: Int(ProcessInfo.processInfo.processIdentifier),
-@@ -2600,28 +2623,9 @@ final class AppModel {
+@@ -2600,28 +2638,9 @@ final class AppModel {
              if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
              rootAppInstalling = false
              bootRun &+= 1
@@ -667,6 +736,14 @@ index e169292034bb43c32de1820afc87f30307790db8..bf287e48e5080cf08a8f9f74a6d0ba96
                  // The debugger attached now is asked for the JIT as the start is
                  // accepted: the layout and the disk work that come before the
                  // runtime's own check can outlast a debugger that the system
+@@ -2657,6 +2676,7 @@ final class AppModel {
+         let firstStart = plan == .firstStart
+         lifecycle.finishBoot(kind)
+         rootBootFinished(kind)
++        if kind != .recovery { sampleManagerStartup() }
+         // The display lets touches through to Android's screen reader only
+         // while it is on, so a run under VoiceOver reads it as soon as Android
+         // is up and goes on reading; without VoiceOver Settings reads it when
 diff --git a/Andarium/Andarium/Shared/RootSection.swift b/Andarium/Andarium/Shared/RootSection.swift
 index 8ebd1ddafdd9c267c20a751ffab03cc2f6bfa5b6..a047787fa80860d5bbd8033a057d3b6686ec426f 100644
 --- a/Andarium/Andarium/Shared/RootSection.swift
@@ -1363,6 +1440,105 @@ index 626b50c9d1c9163401173c9abb2f170f39604722..00000000000000000000000000000000
 -            && rest[rest.index(after: colon)...] == package
 -    }
 -}
+diff --git a/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d481a71f399a4b05129af77cc9f122d639e13ca
+--- /dev/null
++++ b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++import Foundation
++
++/// Best-effort observations of Manager's own startup, scoped to one guest boot.
++/// Never keep command output, identifiers or paths, or use this as authorization evidence.
++public struct ManagerStartupReport: Sendable {
++    private var readable = false
++    private var readFailed = false
++    private var bundledError = false
++    private var fallbackError = false
++    private var firstResult: Bool?
++    private var sawSuccess = false
++    private var sawFailure = false
++
++    public init() {}
++
++    /// Restrict logcat to the exact Manager package for user 0, even if there
++    /// are other packages matching the substring that pm accepts as a filter.
++    static func uid(_ listing: GuestShellOutput) -> UInt32? {
++        guard listing.exitCode == 0 else { return nil }
++        let prefix = "package:\(KernelSUManager.package) uid:"
++        let matches = listing.text.split(whereSeparator: \.isNewline).filter { $0.hasPrefix(prefix) }
++        guard matches.count == 1 else { return nil }
++        let digits = matches[0].dropFirst(prefix.count)
++        guard let value = UInt32(digits), (10000...19999).contains(value),
++              digits == String(value) else { return nil }
++        return value
++    }
++
++    public static func sample(shell: any GuestShell) async -> ManagerStartupReport {
++        var result = ManagerStartupReport()
++        guard !Task.isCancelled else { return result }
++        let listing = try? await shell.run("pm list packages -U --user 0 \(KernelSUManager.package)", limit: .seconds(5))
++        guard let listing, let owner = uid(listing), !Task.isCancelled else {
++            result.readFailed = true
++            return result
++        }
++        // KsuCli logs these messages from the Manager process, including when
++        // its helper fails. Limit the snapshot and never clear the guest log.
++        let command = "logcat -b main -d -v tag --uid=\(owner) -m 64 "
++            + "-e '^(ksu failed:|su failed:|install result:)' KsuCli:W '*:S'"
++        result.observe(try? await shell.run(command, limit: .seconds(5)))
++        return result
++    }
++
++    mutating func observe(_ output: GuestShellOutput?) {
++        guard let output, output.exitCode == 0 else { readFailed = true; return }
++        readable = true
++        for line in output.text.split(whereSeparator: \.isNewline) {
++            // -v tag pads short tags. Reject unrelated tags, stack traces and partial lines.
++            guard let colon = line.firstIndex(of: ":") else { continue }
++            let tag = line[..<colon].trimmingCharacters(in: .whitespaces)
++            let message = line[line.index(after: colon)...].drop(while: { $0 == " " })
++            if tag == "E/KsuCli", message.hasPrefix("su failed:") { fallbackError = true }
++            guard tag == "W/KsuCli" else { continue }
++            if message.hasPrefix("ksu failed:") { bundledError = true }
++            let success = message.hasPrefix("install result: true, cost: ")
++            let prefix = success ? "install result: true, cost: " : "install result: false, cost: "
++            guard message.hasPrefix(prefix), message.hasSuffix("ms") else { continue }
++            let cost = message.dropFirst(prefix.count).dropLast(2)
++            guard !cost.isEmpty, cost.utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
++            if firstResult == nil { firstResult = success }
++            if success { sawSuccess = true } else { sawFailure = true }
++        }
++    }
++
++    /// Snapshots may overlap or rotate. Record presence, never inferred counts.
++    public mutating func merge(_ later: Self) {
++        readable = readable || later.readable
++        readFailed = readFailed || later.readFailed
++        bundledError = bundledError || later.bundledError
++        fallbackError = fallbackError || later.fallbackError
++        firstResult = firstResult ?? later.firstResult
++        sawSuccess = sawSuccess || later.sawSuccess
++        sawFailure = sawFailure || later.sawFailure
++    }
++
++    public var entry: BugReportArchive.Entry {
++        let access = readable ? (readFailed ? "partial" : "readable") : (readFailed ? "unavailable" : "not-sampled")
++        let first = firstResult.map { $0 ? "success" : "failure" } ?? "unknown"
++        let lines = [
++            "scope: current guest run, observed Manager main-buffer logs only",
++            "log access: \(access)",
++            "bundled helper error: \(bundledError ? "seen" : "not-observed")",
++            "fallback shell error: \(fallbackError ? "seen" : "not-observed")",
++            "first observed userspace install result: \(first)",
++            "userspace install failure: \(sawFailure ? "seen" : "not-observed")",
++            "userspace install success: \(sawSuccess ? "seen" : "not-observed")",
++        ]
++        return .init(name: "andarium/manager-startup.txt", data: Data((lines.joined(separator: "\n") + "\n").utf8))
++    }
++}
 diff --git a/Andarium/AndariumCore/Sources/AndariumCore/ReleaseBootOptions.swift b/Andarium/AndariumCore/Sources/AndariumCore/ReleaseBootOptions.swift
 index 2fc674d80274df0d82f880c2968d9b313e3c256c..17228d2620ee203292b99dc5f943f356321a7b94 100644
 --- a/Andarium/AndariumCore/Sources/AndariumCore/ReleaseBootOptions.swift
@@ -2778,6 +2954,102 @@ index 0c6a360636f8e76622c3c0fc1c9b08908bc0811d..00000000000000000000000000000000
 -        #expect(waits < RootAppStep.limit / 2, "the waits are well inside the step's bound")
 -    }
 -}
+diff --git a/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a11280769c1c9e2a
+--- /dev/null
++++ b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++import Foundation
++import Testing
++@testable import AndariumCore
++
++struct ManagerStartupReportTests {
++    private func observation(_ text: String, exit: Int? = 0) -> ManagerStartupReport {
++        var report = ManagerStartupReport()
++        report.observe(GuestShellOutput(text: text, exitCode: exit))
++        return report
++    }
++
++    private func text(_ report: ManagerStartupReport) -> String {
++        String(decoding: report.entry.data, as: UTF8.self)
++    }
++
++    @Test func exactOwnerAndFilteredMainBuffer() async {
++        let shell = RootScriptedShell { command in
++            let output = command.hasPrefix("pm ")
++                ? "package:me.weishu.kernelsu.other uid:10122\npackage:me.weishu.kernelsu uid:10123\n"
++                : "W/KsuCli  : install result: true, cost: 9729ms\n"
++            return GuestShellOutput(text: output, exitCode: 0)
++        }
++        let result = await ManagerStartupReport.sample(shell: shell)
++        #expect(shell.commands.count == 2)
++        #expect(shell.commands.first == "pm list packages -U --user 0 me.weishu.kernelsu")
++        #expect(shell.commands.last?.contains("-b main -d -v tag --uid=10123 -m 64 ") == true)
++        #expect(shell.commands.last?.hasSuffix("KsuCli:W '*:S'") == true)
++        #expect(result.entry.name == "andarium/manager-startup.txt")
++        #expect(text(result).contains("first observed userspace install result: success"))
++        #expect(!text(result).contains("10123"))
++    }
++
++    @Test func invalidOrAmbiguousOwnerNeverReadsLogs() async {
++        let valid = "package:me.weishu.kernelsu uid:10123"
++        for listing in ["", "package:me.weishu.kernelsu.beta uid:10123", valid + "\n" + valid,
++                        valid + ",10124", valid + "0", "package:me.weishu.kernelsu uid:+10123",
++                        "package:me.weishu.kernelsu uid:1000", "package:me.weishu.kernelsu uid:bad"] {
++            let shell = RootScriptedShell { _ in GuestShellOutput(text: listing, exitCode: 0) }
++            let result = await ManagerStartupReport.sample(shell: shell)
++            #expect(shell.commands.count == 1)
++            #expect(text(result).contains("log access: unavailable"))
++        }
++        #expect(ManagerStartupReport.uid(GuestShellOutput(text: valid, exitCode: 1)) == nil)
++    }
++
++    @Test func firstFailureSurvivesRetriesAndRotation() {
++        let failure = observation("""
++            W/KsuCli  : ksu failed: private-path
++            E/KsuCli  : su failed: private-detail
++            W/KsuCli  : install result: false, cost: 122ms
++            """)
++        var report = failure
++        report.merge(failure)
++        #expect(report.entry == failure.entry)
++        report.merge(observation("W/KsuCli  : install result: true, cost: 9729ms"))
++        report.merge(observation(""))
++        let summary = text(report)
++        #expect(summary.contains("first observed userspace install result: failure"))
++        #expect(summary.contains("userspace install failure: seen"))
++        #expect(summary.contains("userspace install success: seen"))
++        #expect(summary.contains("bundled helper error: seen"))
++        #expect(summary.contains("fallback shell error: seen"))
++        #expect(!summary.contains("private-"))
++        #expect(!summary.contains("9729"))
++    }
++
++    @Test func unreadableAndMissingResultsStayUnknown() async {
++        let shell = RootScriptedShell { _ in throw CancellationError() }
++        var report = await ManagerStartupReport.sample(shell: shell)
++        #expect(text(report).contains("log access: unavailable"))
++        #expect(text(ManagerStartupReport()).contains("log access: not-sampled"))
++        let empty = observation("")
++        #expect(text(empty).contains("log access: readable"))
++        #expect(text(empty).contains("install result: unknown"))
++        report.merge(observation("W/KsuCli  : install result: true, cost: 1ms", exit: 1))
++        report.merge(observation("W/KsuCli  : install result: false, cost: 1ms", exit: nil))
++        report.merge(observation("""
++            W/Other   : install result: true, cost: 1ms
++            W/KsuCli  : install result: true, cost: missing
++            W/KsuCli  : install result: false, cost: 12ms extra
++            E/Other   : su failed: example
++            install result: false, cost: 1234ms
++            """))
++        #expect(text(report).contains("log access: partial"))
++        #expect(text(report).contains("install result: unknown"))
++        #expect(!text(report).contains(": seen"))
++    }
++}
 diff --git a/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift b/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift
 index 26dadb6db536d5d6a38e1372a4914384764a3fea..5d8a288853105b00a939cffaac2fd4aad2dcee2d 100644
 --- a/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift

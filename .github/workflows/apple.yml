@@ -229,6 +229,19 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh app 2>&1 | tee "$OUTPUT_ROOT/app.log"
+      - name: Test Manager startup diagnostics and boot handling on macOS
+        if: matrix.platform == 'ios-simulator'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cp tests/apple/ManagerBootWait.swift tests/apple/ManagerBootWaitTests.swift \
+            "$WORK_ROOT/kernarium/Andarium/AndariumCore/Tests/AndariumCoreTests/"
+          xcrun swift test --package-path "$WORK_ROOT/kernarium/Andarium/AndariumCore" \
+            --scratch-path "$WORK_ROOT/andarium-core-swiftpm" --jobs 3 \
+            --filter 'RootAppStepTests|KernelSUManagerOpeningTests|ManagerBootWaitTests|ManagerStartupReportTests' 2>&1 | tee "$OUTPUT_ROOT/manager-unit-tests.log"
+          grep -F 'aSlowFirstInstallStillGetsItsReceiptAndOpensTheManager() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
+          grep -F 'rotationDoesNotInterruptInstallation() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
+          grep -F 'firstFailureSurvivesRetriesAndRotation() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
       - name: Check kernel switching and optional authorization across Simulator launches
         id: execution
         if: matrix.platform == 'ios-simulator'
@@ -236,15 +249,6 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh test 2>&1 | tee "$OUTPUT_ROOT/execution.log"
-      - name: Test Manager installation deadlines and opening on macOS
-        if: ${{ !cancelled() && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success' }}
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          xcrun swift test --package-path "$WORK_ROOT/kernarium/Andarium/AndariumCore" \
-            --scratch-path "$WORK_ROOT/andarium-core-swiftpm" --jobs 3 \
-            --filter 'RootAppStepTests|KernelSUManagerOpeningTests' 2>&1 | tee "$OUTPUT_ROOT/manager-unit-tests.log"
-          grep -F 'aSlowFirstInstallStillGetsItsReceiptAndOpensTheManager() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
       - name: Record actual stage outcomes
         if: always()
         env:

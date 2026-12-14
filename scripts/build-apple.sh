@@ -59,6 +59,7 @@ app)
         python3 "$script_root/apple_test_profile.py" prepare --work "$WORK_ROOT" \
             --output "$OUTPUT_ROOT" --profile "${SIMULATOR_PROFILE:-standard}"
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/
+        cp "$script_root/../tests/apple/ManagerBootWait.swift" Andarium/AndariumTests/
         cp "$script_root/../tests/apple/KernelSUFunctionalChecks.swift" Andarium/AndariumTests/
         if [ "${KERNELSU_FUNCTIONAL:-0}" = 1 ]; then
             cp "$WORK_ROOT/ksu-fixtures/ksu-probe" Andarium/AndariumTests/ksu-probe.bin

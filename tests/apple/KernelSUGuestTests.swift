@@ -63,15 +63,22 @@ struct KernelSUGuestTests {
             try #require(driver.processKernelSU == enabled)
             try #require(model.rootOn == enabled)
             try #require(driver.rootRelease == RootRelease.manager)
+            // Android can be ready while BootView is still checking or opening the Manager.
+            // A receipt from a previous boot must not finish this boot's wait.
             let deadline = ContinuousClock.now + RootAppStep.limit + .seconds(30)
-            while enabled && model.guest?.root.appVersionCode != RootRelease.manager.versionCode && model.alert == nil {
-                try #require(ContinuousClock.now < deadline, "Timed out waiting for the bundled Manager installation")
+            while try ManagerBootWait.pending(
+                phase: model.phase, installed: model.guest?.root.appInstall?.installed,
+                alertTitle: model.alert?.title, alertMessage: model.alert?.message,
+                installFailureTitle: RootWords.appFailedTitle, expired: ContinuousClock.now >= deadline,
+                dismissRotation: {
+                    print("KERNELSU_CI_ROTATION_WARNING \(String(describing: model.alert))")
+                    model.alert = nil
+                }) {
                 try await Task.sleep(for: .milliseconds(500))
             }
-            try #require(model.alert == nil, "Manager installation failed: \(String(describing: model.alert))")
             try #require(model.guest?.root.appVersionCode == RootRelease.manager.versionCode)
-            try #require(model.guest?.root.appInstall?.installed == true)
             let receipt = try #require(model.guest?.root.appInstall)
+            try #require(receipt.installed, "Missing successful Manager installation receipt")
             try #require(receipt.opened == true, "Manager was not seen on screen after installation")
             let shell = try #require(driver.guestShell)
             let presence = await KernelSUManager.presence(shell: shell, limit: .seconds(15))
