@@ -8,8 +8,37 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from report import file_sha256
-from apple_test_profile import BOOT_BUNDLES, read_boot_evidence, settings
+from apple_test_profile import (BOOT_BUNDLES, manager_install_result, read_boot_evidence, settings,
+                                validate_guest, validate_xctest)
 from validate_ksu_functional import validate as validate_functional
+
+
+def simulator_identity(output, profile):
+    identity = json.loads((output / "simulator-run.json").read_bytes())
+    if not isinstance(identity, dict) or identity.get("profile") != profile:
+        raise ValueError("missing Simulator run identity for the requested profile")
+    udid, marker = identity.get("simulator_udid"), identity.get("guest_marker")
+    if not isinstance(udid, str) or not udid or not isinstance(marker, str) or not marker:
+        raise ValueError("invalid Simulator run identity")
+    return udid, marker
+
+
+def interrupted_install_result(output, profile):
+    """Recover the initial observation independently of subsequent launches."""
+    try:
+        udid, marker = simulator_identity(output, profile)
+        guest = json.loads((output / "guest-evidence.json").read_bytes())
+        if (not isinstance(guest, dict) or guest.get("boot") != "initial" or guest.get("profile") != profile
+                or guest.get("guest_marker") != marker):
+            return "unknown"
+        result = manager_install_result(guest.get("manager_startup"))
+        if guest.get("status") == "failed" and result == "failure":
+            return "failure"
+        validate_guest(guest, profile)
+        validate_xctest(json.loads((output / "xctest-summary.json").read_bytes()), udid)
+        return result
+    except (OSError, ValueError):
+        return "unknown"
 
 
 def collect(output: Path):
@@ -35,15 +64,17 @@ def collect(output: Path):
     boot_ok = False
     if platform == "ios-simulator" and stages["execution"] == "success":
         try:
+            udid, marker = simulator_identity(output, profile)
             run = json.loads(execution.read_bytes())
             if (not isinstance(run, dict) or run.get("status") != "passed" or run.get("profile") != profile
                     or run.get("platform") != platform or run.get("android_boot") != "passed"
+                    or run.get("simulator_udid") != udid or run.get("guest_marker") != marker
+                    or run.get("manager_first_install") != "success"
                     or run.get("stock_boot_after_switch_off") != "passed"
                     or run.get("result_bundle") != BOOT_BUNDLES["initial"]
                     or run.get("stock_result_bundle") != BOOT_BUNDLES["stock"]):
                 raise ValueError("missing or conflicting runtime summary")
-            launches = read_boot_evidence(output, profile, functional_requested, run.get("simulator_udid"),
-                                          run.get("guest_marker"))
+            launches = read_boot_evidence(output, profile, functional_requested, udid, marker)
             entitlements = json.loads((output / "simulator-entitlements-audit.json").read_bytes())
             boot_ok = (isinstance(entitlements, dict) and entitlements.get("status") == "passed"
                        and entitlements.get("profile") == profile)
@@ -51,6 +82,13 @@ def collect(output: Path):
                 boot_ok = boot_ok and entitlements.get("memory_entitlements_absent") is True
         except (OSError, ValueError) as error:
             print(f"Simulator evidence rejected: {error}")
+    first_install = "not-run"
+    if boot_ok:
+        first_install = launches["initial"]["manager_startup"]["first_result"]
+    elif platform == "ios-simulator" and stages["execution"] in ("failure", "cancelled"):
+        first_install = interrupted_install_result(output, profile)
+    elif platform == "ios-simulator" and stages["execution"] == "success":
+        first_install = "unknown"
     memory_policy_ok = False
     if stages["memory_policy"] == "success":
         try:
@@ -80,6 +118,7 @@ def collect(output: Path):
               "application_build": "passed" if app_ok else "not-verified",
               "ipa": "built-unsigned" if app_ok and platform == "ios" and ipa.is_file() else "not-built",
               "simulator_android_boot": "passed" if boot_ok else "not-verified",
+              "manager_first_install": first_install,
               "stock_boot_after_switch_off": "passed" if boot_ok else "not-verified",
               "device_ipa_execution": "not-run",
               "kernelsu_manager_authorization": authorization,

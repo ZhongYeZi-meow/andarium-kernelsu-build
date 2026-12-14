@@ -1442,10 +1442,10 @@ index 626b50c9d1c9163401173c9abb2f170f39604722..00000000000000000000000000000000
 -}
 diff --git a/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d481a71f399a4b05129af77cc9f122d639e13ca
+index 0000000000000000000000000000000000000000..85ae2281a596258fabe2b7b42a49c868e513c412
 --- /dev/null
 +++ b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,99 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +import Foundation
@@ -1453,13 +1453,17 @@ index 0000000000000000000000000000000000000000..8d481a71f399a4b05129af77cc9f122d
 +/// Best-effort observations of Manager's own startup, scoped to one guest boot.
 +/// Never keep command output, identifiers or paths, or use this as authorization evidence.
 +public struct ManagerStartupReport: Sendable {
++    public enum InstallResult: String, Sendable {
++        case unknown, success, failure
++    }
++
 +    private var readable = false
 +    private var readFailed = false
-+    private var bundledError = false
-+    private var fallbackError = false
-+    private var firstResult: Bool?
-+    private var sawSuccess = false
-+    private var sawFailure = false
++    public private(set) var bundledError = false
++    public private(set) var fallbackError = false
++    public private(set) var firstResult: InstallResult = .unknown
++    public private(set) var sawSuccess = false
++    public private(set) var sawFailure = false
 +
 +    public init() {}
 +
@@ -1508,7 +1512,7 @@ index 0000000000000000000000000000000000000000..8d481a71f399a4b05129af77cc9f122d
 +            guard message.hasPrefix(prefix), message.hasSuffix("ms") else { continue }
 +            let cost = message.dropFirst(prefix.count).dropLast(2)
 +            guard !cost.isEmpty, cost.utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
-+            if firstResult == nil { firstResult = success }
++            if firstResult == .unknown { firstResult = success ? .success : .failure }
 +            if success { sawSuccess = true } else { sawFailure = true }
 +        }
 +    }
@@ -1519,20 +1523,22 @@ index 0000000000000000000000000000000000000000..8d481a71f399a4b05129af77cc9f122d
 +        readFailed = readFailed || later.readFailed
 +        bundledError = bundledError || later.bundledError
 +        fallbackError = fallbackError || later.fallbackError
-+        firstResult = firstResult ?? later.firstResult
++        if firstResult == .unknown { firstResult = later.firstResult }
 +        sawSuccess = sawSuccess || later.sawSuccess
 +        sawFailure = sawFailure || later.sawFailure
 +    }
 +
++    public var logAccess: String {
++        readable ? (readFailed ? "partial" : "readable") : (readFailed ? "unavailable" : "not-sampled")
++    }
++
 +    public var entry: BugReportArchive.Entry {
-+        let access = readable ? (readFailed ? "partial" : "readable") : (readFailed ? "unavailable" : "not-sampled")
-+        let first = firstResult.map { $0 ? "success" : "failure" } ?? "unknown"
 +        let lines = [
 +            "scope: current guest run, observed Manager main-buffer logs only",
-+            "log access: \(access)",
++            "log access: \(logAccess)",
 +            "bundled helper error: \(bundledError ? "seen" : "not-observed")",
 +            "fallback shell error: \(fallbackError ? "seen" : "not-observed")",
-+            "first observed userspace install result: \(first)",
++            "first observed userspace install result: \(firstResult.rawValue)",
 +            "userspace install failure: \(sawFailure ? "seen" : "not-observed")",
 +            "userspace install success: \(sawSuccess ? "seen" : "not-observed")",
 +        ]
@@ -2956,10 +2962,10 @@ index 0c6a360636f8e76622c3c0fc1c9b08908bc0811d..00000000000000000000000000000000
 -}
 diff --git a/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a11280769c1c9e2a
+index 0000000000000000000000000000000000000000..b36151908741b6bb5e6b9559e1b691a0b4cd142c
 --- /dev/null
 +++ b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,108 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +import Foundation
@@ -2985,6 +2991,8 @@ index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a1128076
 +            return GuestShellOutput(text: output, exitCode: 0)
 +        }
 +        let result = await ManagerStartupReport.sample(shell: shell)
++        #expect(result.firstResult == .success)
++        #expect(result.logAccess == "readable")
 +        #expect(shell.commands.count == 2)
 +        #expect(shell.commands.first == "pm list packages -U --user 0 me.weishu.kernelsu")
 +        #expect(shell.commands.last?.contains("-b main -d -v tag --uid=10123 -m 64 ") == true)
@@ -3018,6 +3026,8 @@ index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a1128076
 +        #expect(report.entry == failure.entry)
 +        report.merge(observation("W/KsuCli  : install result: true, cost: 9729ms"))
 +        report.merge(observation(""))
++        #expect(report.firstResult == .failure)
++        #expect(report.sawFailure && report.sawSuccess)
 +        let summary = text(report)
 +        #expect(summary.contains("first observed userspace install result: failure"))
 +        #expect(summary.contains("userspace install failure: seen"))
@@ -3026,6 +3036,19 @@ index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a1128076
 +        #expect(summary.contains("fallback shell error: seen"))
 +        #expect(!summary.contains("private-"))
 +        #expect(!summary.contains("9729"))
++    }
++
++    @Test func firstResultInOneSnapshotWinsDespiteHelperErrorsAndRetries() {
++        let errors = "W/KsuCli  : ksu failed: redacted\nE/KsuCli  : su failed: redacted\n"
++        let failure = "W/KsuCli  : install result: false, cost: 113ms\n"
++        let success = "W/KsuCli  : install result: true, cost: 9729ms\n"
++        let early = observation(errors + errors + errors)
++        #expect(early.bundledError && early.fallbackError)
++        #expect(early.firstResult == .unknown)
++        let retried = observation(errors + errors + errors + failure + success)
++        #expect(retried.firstResult == .failure)
++        #expect(retried.sawSuccess && retried.sawFailure)
++        #expect(observation(success + failure).firstResult == .success)
 +    }
 +
 +    @Test func unreadableAndMissingResultsStayUnknown() async {
@@ -3045,6 +3068,7 @@ index 0000000000000000000000000000000000000000..8de38bd3506f1f0a4f619c56a1128076
 +            E/Other   : su failed: example
 +            install result: false, cost: 1234ms
 +            """))
++        #expect(report.firstResult == .unknown)
 +        #expect(text(report).contains("log access: partial"))
 +        #expect(text(report).contains("install result: unknown"))
 +        #expect(!text(report).contains(": seen"))

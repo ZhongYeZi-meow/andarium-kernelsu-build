@@ -31,9 +31,7 @@ def run_boot(work, output, udid, env, profile, boot, functional):
         "-maximum-test-execution-time-allowance", "3000" if manager_ui else "1500",
         "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
         timeout=3300 if manager_ui else 1800, check=False, cwd=work / "kernarium", env=env)
-    summary = json.loads(subprocess.check_output(
-        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
-    (output / (prefix + "xctest-summary.json")).write_text(json.dumps(summary, indent=2) + "\n")
+    # Preserve the original startup outcome even when XCTest or its summary fails.
     container = Path(subprocess.check_output(
         ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
     functional_dir = container / "Documents/KSUResults" / boot
@@ -42,6 +40,9 @@ def run_boot(work, output, udid, env, profile, boot, functional):
     guest_path = container / "Library/TestGuests/kernelsu-ci" / ("ci-" + prefix + "guest-evidence.json")
     if guest_path.is_file():
         shutil.copy2(guest_path, output / (prefix + "guest-evidence.json"))
+    summary = json.loads(subprocess.check_output(
+        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
+    (output / (prefix + "xctest-summary.json")).write_text(json.dumps(summary, indent=2) + "\n")
     execution.check_returncode()
     validate_xctest(summary, udid)
     if not guest_path.is_file():
@@ -83,6 +84,9 @@ def test(work, output):
             env.update(TEST_RUNNER_ANDARIUM_JIT="0", TEST_RUNNER_KERNARIUM_EXECUTION_ENGINE="gadgets",
                        TEST_RUNNER_ANDARIUM_JIT_DEBUGGER="0")
         marker = env["TEST_RUNNER_ANDARIUM_CI_MARKER"]
+        # Keep the expected identity even if a later launch aborts before runtime-test.json.
+        (output / "simulator-run.json").write_text(json.dumps({
+            "profile": profile, "simulator_udid": udid, "guest_marker": marker}, indent=2) + "\n")
         for boot in boot_sequence(functional):
             run_boot(work, output, udid, env, profile, boot, functional)
         launches = read_boot_evidence(output, profile, functional, udid, marker)
@@ -92,6 +96,7 @@ def test(work, output):
         (output / "runtime-test.json").write_text(json.dumps({
             "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
             "guest_config_and_selinux": "passed", "simulator_udid": udid, "guest_marker": marker,
+            "manager_first_install": guest_evidence["manager_startup"]["first_result"],
             "stock_denies_previously_granted_app": "passed" if functional else "not-run",
             "grant_survives_switch": "passed" if functional else "not-run",
             "restored_result_bundle": BOOT_BUNDLES["restored"] if functional else None,

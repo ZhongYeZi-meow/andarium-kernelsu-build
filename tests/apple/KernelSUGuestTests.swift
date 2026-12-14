@@ -52,6 +52,7 @@ struct KernelSUGuestTests {
         }) { model, operations in
             try #require(model.guest?.memoryMiB == expectedMemory)
             try #require(model.guest?.cores == 2)
+            let bootRun = model.bootRun
             let driver = try #require(model.driver as? LiveRuntime)
             let start = try #require(StartRecord.read(at: directory.appendingPathComponent(BugReportAttachments.startRecord)))
             let session = try #require(SessionRecord.read(at: directory.appendingPathComponent(BugReportAttachments.sessionRecord)))
@@ -120,8 +121,21 @@ struct KernelSUGuestTests {
             for entry in ["CONFIG_MODULES=y", "CONFIG_KSU_DISABLE_MANAGER=y", "CONFIG_KSU_DISABLE_POLICY=y"] {
                 try #require(!settings.contains(entry), "Guest config unexpectedly has \(entry)")
             }
-            let evidence: [String: Any] = [
-                "status": "passed", "boot": boot.rawValue, "profile": profile, "guest_memory_mib": expectedMemory, "vcpus": 2,
+            // Only the first launch installs Manager. Its four scheduled snapshots
+            // sleep for 120 s in total, with two bounded 5 s reads per snapshot.
+            // Freeze the outcome before any functional test can reopen Manager.
+            let startup: ManagerStartupReport?
+            if boot == .initial {
+                startup = try await ManagerBootWait.firstInstall(until: ContinuousClock.now + .seconds(180)) {
+                    model.bootRun == bootRun ? model.managerStartup : nil
+                }
+            } else {
+                startup = nil
+            }
+            let installOK = boot != .initial || startup?.firstResult == .success
+            var evidence: [String: Any] = [
+                "status": installOK ? "passed" : "failed", "boot": boot.rawValue, "profile": profile,
+                "guest_memory_mib": expectedMemory, "vcpus": 2,
                 "cpu_engine": start.engine?.rawValue ?? "unknown", "debugger_attached": debuggerAttached,
                 "android_boot": lines.first ?? "", "selinux": "Enforcing", "ksu_config": hasKernelSU ? "builtin" : "absent",
                 "root_on": model.rootOn, "process_id": start.processID, "guest_marker": observed.text,
@@ -132,10 +146,21 @@ struct KernelSUGuestTests {
                 "linux_modules": "disabled", "kernelsu_manager_authorization": "not-run",
                 "ios_device_enforcement": "not-tested", "apple_id_signing": "not-tested",
             ]
+            if let startup {
+                let observation: [String: Any] = [
+                    "first_result": startup.firstResult.rawValue, "log_access": startup.logAccess,
+                    "saw_success": startup.sawSuccess, "saw_failure": startup.sawFailure,
+                    "bundled_error": startup.bundledError, "fallback_error": startup.fallbackError,
+                ]
+                evidence["manager_startup"] = observation
+            }
             let data = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys, .prettyPrinted])
             let file = "ci-\(boot.prefix)guest-evidence.json"
             try data.write(to: directory.appendingPathComponent(file), options: .atomic)
             print("KERNELSU_CI_GUEST_EVIDENCE \(String(decoding: data, as: UTF8.self))")
+            let firstResult = startup?.firstResult.rawValue ?? "unknown"
+            let access = startup?.logAccess ?? "not-sampled"
+            try #require(installOK, "First observed Manager userspace install: \(firstResult), logs: \(access)")
             print("KERNELSU_CI_ANDROID_BOOT_CONFIG_SELINUX_PASSED")
             if functional {
                 let checks = KernelSUFunctionalChecks(operations: operations, boot: boot, marker: observed.text,

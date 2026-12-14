@@ -4,7 +4,7 @@
 import json
 from pathlib import Path
 
-from apple_test_profile import boot_sequence
+from apple_test_profile import boot_sequence, require_first_install
 
 
 # The stock test must happen while the same app still has a saved grant. The
@@ -17,8 +17,7 @@ PROBES = {
 
 
 def validate_manager(initial, restored):
-    if (initial.get("manager_unmodified") is not True or initial.get("manager_identification") != "passed"
-            or initial.get("userspace_installation") != "passed"):
+    if initial.get("manager_unmodified") is not True or initial.get("manager_identification") != "passed":
         raise ValueError("Manager functional evidence is incomplete")
     for key, record in (("manager_grant_control", initial), ("manager_revoke_control", restored)):
         control = record.get(key)
@@ -71,6 +70,8 @@ def validate(directory: Path, launches):
                 or type(evidence.get("process_id")) is not int or evidence["process_id"] != guest.get("process_id")
                 or not evidence.get("guest_marker") or evidence["guest_marker"] != guest.get("guest_marker")):
             raise ValueError("functional evidence does not match guest launch: " + boot)
+        if boot == "initial":
+            require_first_install(guest)
         observations[boot] = evidence
         for key, phase, root in PROBES[boot]:
             probe = evidence.get(key)

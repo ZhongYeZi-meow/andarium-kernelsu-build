@@ -242,6 +242,8 @@ jobs:
           grep -F 'aSlowFirstInstallStillGetsItsReceiptAndOpensTheManager() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
           grep -F 'rotationDoesNotInterruptInstallation() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
           grep -F 'firstFailureSurvivesRetriesAndRotation() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
+          grep -F 'firstInstallStopsAtFailureEvenWhenRetrySucceeded() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
+          grep -F 'unreadableExpiredOrReplacedBootCannotPass() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
       - name: Check kernel switching and optional authorization across Simulator launches
         id: execution
         if: matrix.platform == 'ios-simulator'

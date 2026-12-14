@@ -9,7 +9,9 @@ import unittest
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from apple_test_profile import MEMORY_KEYS, audit, prepare, simulated_entitlements, validate_guest, validate_switch
+from apple_evidence import guest
+from apple_test_profile import (MEMORY_KEYS, audit, manager_install_result, prepare, simulated_entitlements,
+                                validate_guest, validate_switch)
 
 
 def image(entitlements):
@@ -61,12 +63,7 @@ class Profiles(unittest.TestCase):
                 simulated_entitlements(data)
 
     def test_resource_and_engine_evidence_cannot_be_assumed_from_launch_settings(self):
-        evidence = {"status": "passed", "profile": "constrained", "guest_memory_mib": 1536, "vcpus": 2,
-                    "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
-                    "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
-                    "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
-                    "guest_marker": "a" * 32, "process_id": 101}
+        evidence = guest("initial", profile="constrained")
         validate_guest(evidence, "constrained")
         for key, wrong in (("guest_memory_mib", 2048), ("vcpus", 4), ("cpu_engine", "jit"),
                            ("debugger_attached", True), ("profile", "standard"), ("android_boot", "0"),
@@ -75,12 +72,7 @@ class Profiles(unittest.TestCase):
                 validate_guest({**evidence, key: wrong}, "constrained")
 
     def test_roomy_requires_actual_three_gib_without_relaxing_engine_checks(self):
-        evidence = {"status": "passed", "profile": "roomy", "guest_memory_mib": 3072, "vcpus": 2,
-                    "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
-                    "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
-                    "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
-                    "guest_marker": "a" * 32, "process_id": 101}
+        evidence = guest("initial", profile="roomy")
         validate_guest(evidence, "roomy")
         for key, wrong in (("guest_memory_mib", 1536), ("guest_memory_mib", 4096), ("vcpus", 4),
                            ("cpu_engine", "jit"), ("debugger_attached", True), ("selinux", "Permissive")):
@@ -88,16 +80,10 @@ class Profiles(unittest.TestCase):
                 validate_guest({**evidence, key: wrong}, "roomy")
 
     def test_switch_requires_observed_kernel_manager_and_a_reopened_guest(self):
-        first = {"status": "passed", "profile": "standard", "guest_memory_mib": 2048, "vcpus": 2,
-                 "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-                 "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
-                 "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
-                 "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
-                 "guest_marker": "a" * 32, "process_id": 101}
-        second = dict(first, boot="stock", android_kernel="stock", ksu_config="absent", root_on=False, process_id=102)
+        first, second = guest("initial"), guest("stock")
         validate_switch(first, second, "standard")
         for field in ("android_kernel", "ramdisk", "root_on", "manager_receipt", "manager_opened_on_install",
-                      "manager_version_code", "process_id", "guest_marker", "ksu_config"):
+                      "manager_version_code", "process_id", "guest_marker", "ksu_config", "manager_startup"):
             with self.subTest(missing=field), self.assertRaises(ValueError):
                 validate_switch({k: v for k, v in first.items() if k != field}, second, "standard")
         for field, value in (("android_kernel", "kernelsu"), ("ksu_config", "builtin"), ("ramdisk", "root"),
@@ -107,3 +93,38 @@ class Profiles(unittest.TestCase):
                              ("manager_opened_on_install", False), ("selinux", "Permissive")):
             with self.subTest(wrong=field, value=value), self.assertRaises(ValueError):
                 validate_switch(first, {**second, field: value}, "standard")
+
+    def test_first_result_is_distinct_from_helper_errors_or_later_results(self):
+        initial = guest("initial")
+        startup = initial["manager_startup"]
+        startup.update(bundled_error=True, fallback_error=True, saw_failure=True, log_access="partial")
+        validate_guest(initial, "standard")
+        startup["first_result"] = "failure"
+        for retried in (False, True):
+            startup["saw_success"] = retried
+            with self.subTest(retried=retried), self.assertRaisesRegex(ValueError, "install: failure"):
+                validate_guest(initial, "standard")
+
+    def test_unknown_and_malformed_startup_cannot_pass(self):
+        initial = guest("initial")
+        startup = initial["manager_startup"]
+        for access in ("readable", "partial", "unavailable", "not-sampled"):
+            unknown = dict(startup, first_result="unknown", saw_success=False, log_access=access)
+            self.assertEqual(manager_install_result(unknown), "unknown")
+            with self.subTest(access=access), self.assertRaisesRegex(ValueError, "install: unknown"):
+                validate_guest(dict(initial, manager_startup=unknown), "standard")
+        for invalid in (None, [], {}, dict(startup, first_result="passed"), dict(startup, saw_success=1),
+                        dict(startup, saw_success=False), dict(startup, first_result="failure"),
+                        dict(startup, first_result="unknown"), dict(startup, log_access="unavailable"),
+                        dict(startup, log_access="not-sampled"), dict(startup, log_access="other"),
+                        dict(startup, bundled_error="false"), dict(startup, fallback_error=0)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                manager_install_result(invalid)
+
+    def test_only_initial_launch_can_claim_first_install(self):
+        for boot in ("stock", "restored"):
+            saved = guest(boot)
+            validate_guest(saved, "standard", boot)
+            saved["manager_startup"] = guest("initial")["manager_startup"]
+            with self.subTest(boot=boot), self.assertRaisesRegex(ValueError, "only the initial"):
+                validate_guest(saved, "standard", boot)

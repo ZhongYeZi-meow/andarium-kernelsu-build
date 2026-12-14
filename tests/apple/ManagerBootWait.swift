@@ -13,6 +13,20 @@ enum ManagerBootWait {
         case timedOut
     }
 
+    /// Observe the app's boot-scoped sampler without issuing extra guest commands.
+    /// A missing snapshot means this run ended or sampling never started.
+    @MainActor
+    static func firstInstall(
+        until deadline: ContinuousClock.Instant, snapshot: () -> ManagerStartupReport?
+    ) async throws -> ManagerStartupReport {
+        while true {
+            try Task.checkCancellation()
+            guard let report = snapshot() else { return ManagerStartupReport() }
+            guard report.firstResult == .unknown, ContinuousClock.now < deadline else { return report }
+            try await Task.sleep(until: min(deadline, ContinuousClock.now + .milliseconds(500)), clock: .continuous)
+        }
+    }
+
     static func pending(
         phase: Phase, installed: Bool?, alertTitle: String?, alertMessage: String?,
         installFailureTitle: String, expired: Bool, dismissRotation: () -> Void

@@ -89,6 +89,14 @@ python3 scripts/check_rom_locale.py --target-files "$TARGET_FILES"
 | 默认 | KernelSU → 普通 | 新实例默认关闭、开启确认、应用自行安装并打开 Manager、切回普通内核后的包版本与安装记录 |
 | `kernelsu_functional=true` | KernelSU → 普通 → KernelSU | 首次拒绝、Manager 授权后允许、保留授权切到普通内核后拒绝、切回后恢复允许、Manager 撤销后拒绝 |
 
+两种模式都在首次启动时检查 Manager 自己报告的用户空间安装结果。CI 最多等 180 秒，在主动重开 Manager
+或操作授权前，将当前启动的首条有效结果和日志读取状态写入 `guest-evidence.json`。只有
+`manager_startup.first_result` 为 `success` 才继续。首次结果为 `failure` 时，即使之后重试成功也会停止。
+没有读到有效结果时记为 `unknown`，同样停止。安装 APK、打开界面或后续授权成功都不能替代这条记录。
+
+`apple-report.json` 中的 `manager_first_install` 单独记录首装结果。后续启动失败时，报告会结合
+`simulator-run.json` 中的模拟器标识和数据盘标记复核首次启动的回执及 XCTest 摘要。切换和授权另行判定。
+
 每次启动使用独立宿主进程、同一台 Simulator 和同一份数据盘。报告核对 XCTest 摘要、数据标记、内核配置、
 原版 ramdisk 和 SELinux Enforcing。功能测试只额外安装普通测试 APK 和检查工具，核对应用 UID 与五次原始结果。
 本地 Python 测试使用合成回执，实际授权结论取自 Simulator 的功能测试。

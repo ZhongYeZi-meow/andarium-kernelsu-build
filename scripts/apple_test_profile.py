@@ -136,6 +136,29 @@ def validate_xctest(summary, udid, previous_finish=0):
     return finish
 
 
+def manager_install_result(startup):
+    """Read the first observed outcome, never infer it from a later success."""
+    flags = ("saw_success", "saw_failure", "bundled_error", "fallback_error")
+    if not isinstance(startup, dict) or any(type(startup.get(key)) is not bool for key in flags):
+        raise ValueError("missing or malformed Manager startup evidence")
+    result = startup.get("first_result")
+    access = startup.get("log_access")
+    if (result not in ("success", "failure", "unknown")
+            or access not in ("readable", "partial", "unavailable", "not-sampled")
+            or (access in ("unavailable", "not-sampled") and any(startup[key] for key in flags))
+            or (result == "success" and not startup["saw_success"])
+            or (result == "failure" and not startup["saw_failure"])
+            or (result == "unknown" and (startup["saw_success"] or startup["saw_failure"]))):
+        raise ValueError("inconsistent Manager startup evidence")
+    return result
+
+
+def require_first_install(guest):
+    result = manager_install_result(guest.get("manager_startup"))
+    if result != "success":
+        raise ValueError(f"first observed Manager userspace install: {result}")
+
+
 def validate_guest(evidence, profile, boot="initial"):
     configuration = settings(profile)
     if not isinstance(evidence, dict) or boot not in BOOT_BUNDLES or evidence.get("boot") != boot:
@@ -149,6 +172,10 @@ def validate_guest(evidence, profile, boot="initial"):
     if (type(evidence.get("manager_version_code")) is not int or evidence["manager_version_code"] != 32767
             or evidence.get("manager_receipt") is not True or evidence.get("manager_opened_on_install") is not True):
         raise ValueError("missing bundled Manager installation, opening or package evidence")
+    if boot == "initial":
+        require_first_install(evidence)
+    elif "manager_startup" in evidence:
+        raise ValueError("only the initial launch can supply Manager startup evidence")
     marker = evidence.get("guest_marker")
     if (not isinstance(marker, str) or not re.fullmatch(r"[0-9a-f]{32}", marker)
             or type(evidence.get("process_id")) is not int or evidence["process_id"] <= 0):

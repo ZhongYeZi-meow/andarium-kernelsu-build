@@ -144,6 +144,7 @@ class AppleReport(unittest.TestCase):
             (output / "Andarium-KernelSU-experimental-unsigned.ipa").write_bytes(b"stale")
             result = self.report(output, APP_OUTCOME="failure")
             self.assertEqual(result["ipa"], "not-built")
+            self.assertEqual(result["manager_first_install"], "not-run")
             self.assertEqual(result["device_ipa_execution"], "not-run")
             self.assertFalse(result["release_eligible"])
 
@@ -167,9 +168,12 @@ class AppleReport(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.report(output, **env)
             first = guest("initial", profile="constrained")
+            (output / "simulator-run.json").write_text(json.dumps({
+                "profile": "constrained", "simulator_udid": UDID, "guest_marker": MARKER}))
             (output / "runtime-test.json").write_text(json.dumps({
                 "status": "passed", "profile": "constrained", "platform": "ios-simulator",
                 "android_boot": "passed", "stock_boot_after_switch_off": "passed", "simulator_udid": UDID,
+                "manager_first_install": "success",
                 "guest_marker": MARKER, "result_bundle": "AndroidBoot.xcresult", "stock_result_bundle": "StockBoot.xcresult"}))
             (output / "xctest-summary.json").write_text(json.dumps(summary(0)))
             (output / "stock-xctest-summary.json").write_text(json.dumps(summary(1)))

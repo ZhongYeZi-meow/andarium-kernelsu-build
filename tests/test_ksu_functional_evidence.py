@@ -28,6 +28,18 @@ class FunctionalEvidence(unittest.TestCase):
     def test_complete_same_uid_cycle(self):
         self.assertEqual(self.check(), self.records)
 
+    def test_later_functional_success_cannot_replace_the_first_observation(self):
+        # A legacy producer inferred this field after reopening Manager.
+        old = dict(self.records["initial"], userspace_installation="passed")
+        write_functional(self.directory / "initial", old)
+        initial = self.launches["initial"]
+        startup = initial.pop("manager_startup")
+        with self.assertRaisesRegex(ValueError, "missing or malformed Manager startup"):
+            self.check()
+        initial["manager_startup"] = dict(startup, first_result="failure", saw_failure=True, saw_success=True)
+        with self.assertRaisesRegex(ValueError, "install: failure"):
+            self.check()
+
     def test_false_success_and_incomplete_authorization_are_rejected(self):
         for boot, group, field, value in (
                 ("initial", None, "selinux", "Permissive"), ("initial", None, "manager_unmodified", False),

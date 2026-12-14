@@ -441,7 +441,6 @@ final class KernelSUFunctionalChecks {
         try await setRoot(true)
         let allowed = try await appProbe("allowed", expectRoot: true)
         try note("root_grant", allowed)
-        try note("userspace_installation", "passed")
     }
 
     func run() async throws {

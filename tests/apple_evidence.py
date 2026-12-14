@@ -17,13 +17,18 @@ def summary(index, udid=UDID):
 
 def guest(boot, marker=MARKER, profile="standard"):
     enabled = boot != "stock"
-    return {"status": "passed", "boot": boot, "profile": profile, "vcpus": 2,
-            "guest_memory_mib": {"constrained": 1536, "standard": 2048, "roomy": 3072}[profile],
-            "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-            "selinux": "Enforcing", "ksu_config": "builtin" if enabled else "absent", "linux_modules": "disabled",
-            "android_kernel": "kernelsu" if enabled else "stock", "ramdisk": "stock", "root_on": enabled,
-            "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
-            "guest_marker": marker, "process_id": 101 + BOOTS.index(boot)}
+    result = {"status": "passed", "boot": boot, "profile": profile, "vcpus": 2,
+              "guest_memory_mib": {"constrained": 1536, "standard": 2048, "roomy": 3072}[profile],
+              "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
+              "selinux": "Enforcing", "ksu_config": "builtin" if enabled else "absent", "linux_modules": "disabled",
+              "android_kernel": "kernelsu" if enabled else "stock", "ramdisk": "stock", "root_on": enabled,
+              "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
+              "guest_marker": marker, "process_id": 101 + BOOTS.index(boot)}
+    if boot == "initial":
+        result["manager_startup"] = {"first_result": "success", "log_access": "readable",
+                                     "saw_success": True, "saw_failure": False,
+                                     "bundled_error": False, "fallback_error": False}
+    return result
 
 
 def functional(boot, marker=MARKER):
@@ -33,7 +38,7 @@ def functional(boot, marker=MARKER):
                "package_name": "org.example.kernelsu.ciprobe", "profile_title": "App Profile",
                "tap_x": 720, "tap_y": 950, "screen_width": 1640, "screen_height": 2360}
     if boot == "initial":
-        result.update(manager_unmodified=True, manager_identification="passed", userspace_installation="passed",
+        result.update(manager_unmodified=True, manager_identification="passed",
                       manager_grant_control=control, uapi={"status": "passed", "uid": 2000, "version": 32765,
                       "uapi": 7, "flags": 32, "grant_errno": 1, "profile_write_errno": 1})
         probes = [("unprivileged_denial", "before", False), ("root_grant", "allowed", True)]
