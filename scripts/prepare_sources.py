@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Fetch exact sources, apply the build patch, and record the optional Linux topic."""
+"""Fetch pinned sources and record the selected build and product overlays."""
 from __future__ import annotations
 
 import argparse
@@ -54,7 +54,8 @@ def kprobe_inputs() -> dict[str, str]:
             for path in paths if path.is_file() and not path.is_symlink()}
 
 
-def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False) -> None:
+def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False,
+            rom_zh_cn: bool = False) -> None:
     pins = load_pins(ROOT / "sources.lock.json")
     work.mkdir(parents=True, exist_ok=True)
     for name in REPOSITORIES:
@@ -92,6 +93,13 @@ def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False)
         runtime_patch = ROOT / "patches/kernarium-apple-runtime.patch"
         git(work / "kernarium", "apply", "--check", str(runtime_patch))
         git(work / "kernarium", "apply", str(runtime_patch))
+        dual_patch = ROOT / "patches/kernarium-apple-dual-kernel.patch"
+        git(work / "kernarium", "apply", "--check", str(dual_patch))
+        git(work / "kernarium", "apply", str(dual_patch))
+    if rom_zh_cn:
+        locale_patch = ROOT / "patches/kernarium-rom-zh-CN.patch"
+        git(work / "kernarium", "apply", "--check", str(locale_patch))
+        git(work / "kernarium", "apply", str(locale_patch))
     git(work / "kernarium", "diff", "--check")
     receipt = {"sources": pins, "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
                "module_relocation_topic": {"applied": False, "inputs": topic_inputs()},
@@ -100,8 +108,11 @@ def prepare(work: Path, kernelsu_build: bool = False, apple_build: bool = False)
     receipt["kernelsu_topic"] = {"applied": False, "inputs": kernelsu_inputs()}
     if history is not None:
         receipt["kernelsu_history"] = history
+    if rom_zh_cn:
+        receipt["rom_locale_patch_sha256"] = hashlib.sha256(locale_patch.read_bytes()).hexdigest()
     if apple_build:
         receipt["apple_build_patch_sha256"] = hashlib.sha256(apple_patch.read_bytes()).hexdigest()
+        receipt["apple_dual_kernel_patch_sha256"] = hashlib.sha256(dual_patch.read_bytes()).hexdigest()
         receipt["apple_runtime_patch_sha256"] = hashlib.sha256(runtime_patch.read_bytes()).hexdigest()
     (work / "source-receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
@@ -115,5 +126,7 @@ if __name__ == "__main__":
                         help="prepare complete pinned history for upstream Kbuild versioning")
     parser.add_argument("--apple-build", action="store_true",
                         help="apply Apple dependency build fixes independently of the kernel overlay")
+    parser.add_argument("--rom-zh-cn", action="store_true",
+                        help="default a new LineageOS build to zh-CN, leaving the prebuilt r33 image unchanged")
     args = parser.parse_args()
-    prepare(args.work.resolve(), args.kernelsu_build, args.apple_build)
+    prepare(args.work.resolve(), args.kernelsu_build, args.apple_build, args.rom_zh_cn)

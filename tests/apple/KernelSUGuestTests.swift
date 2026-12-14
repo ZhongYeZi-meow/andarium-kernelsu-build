@@ -5,24 +5,83 @@ import Foundation
 import Testing
 @testable import Andarium
 
+enum GuestTestBoot: String {
+    case initial, stock, restored
+
+    var prefix: String { self == .initial ? "" : rawValue + "-" }
+}
+
 /// Injected only into the ephemeral CI test target. This uses the real scene,
 /// runtime, Android boot and authenticated ADB connection.
 @MainActor
 struct KernelSUGuestTests {
     @Test(.timeLimit(.minutes(45)))
-    func builtinKernelBootsWithSELinuxAndNoLinuxModuleLoader() async throws {
+    func selectedKernelBootsWithSELinuxAndNoLinuxModuleLoader() async throws {
         let environment = ProcessInfo.processInfo.environment
         try #require(environment["ANDARIUM_GUEST_INSTANCE"] == "kernelsu-ci")
         let profile = try #require(environment["ANDARIUM_CI_PROFILE"])
+        let boot = try #require(GuestTestBoot(rawValue: environment["ANDARIUM_CI_BOOT"] ?? ""))
+        let functional = environment["ANDARIUM_KSU_FUNCTIONAL"] == "1"
+        try #require(boot != .restored || functional)
+        let enabled = boot != .stock
+        let kernel = enabled ? "kernelsu" : "stock"
+        let marker = try #require(environment["ANDARIUM_CI_MARKER"])
+        try #require(marker.utf8.count == 32 && marker.allSatisfy { "0123456789abcdef".contains($0) })
+        let markerPath = "/data/local/tmp/andarium-ci-guest-marker"
+        var launchedModel: AppModel?
         let expectedMemory = try #require(["standard": 2048, "constrained": 1536, "roomy": 3072][profile])
         let directory = AppEntry.guestDirectory(instance: "kernelsu-ci")
-        try await withAndroidGuest { model, operations in
+        try await withAndroidGuest(prepare: { model in
+            try #require(model.rootAvailable)
+            // Later launches must observe the saved choice before any model changes.
+            try #require(model.rootOn == (boot == .restored))
+            try #require(model.driver?.processKernelSU == nil)
+            launchedModel = model
+            if boot == .initial {
+                try #require(model.guest?.root.appInstall == nil)
+                model.setRoot(true)
+                try #require(model.rootWarningShowing && !model.rootOn)
+                model.confirmRoot()
+                try #require(model.rootOn && model.alert == nil)
+            } else {
+                // Read the previous process's choice before start. A fresh disk cannot pass.
+                try #require(model.guest?.root.appVersionCode == RootRelease.manager.versionCode)
+                try #require(model.guest?.root.appInstall?.installed == true)
+                try #require(model.guest?.root.appInstall?.opened == true)
+            }
+        }) { model, operations in
             try #require(model.guest?.memoryMiB == expectedMemory)
             try #require(model.guest?.cores == 2)
             let driver = try #require(model.driver as? LiveRuntime)
             let start = try #require(StartRecord.read(at: directory.appendingPathComponent(BugReportAttachments.startRecord)))
             let session = try #require(SessionRecord.read(at: directory.appendingPathComponent(BugReportAttachments.sessionRecord)))
             try #require(start.belongs(to: session))
+            try #require(start.processID == Int(getpid()))
+            try #require(session.androidKernel?.rawValue == kernel)
+            try #require(session.ramdisk == .stock)
+            try #require(session.usedKernelSU == enabled)
+            try #require(driver.processKernelSU == enabled)
+            try #require(model.rootOn == enabled)
+            try #require(driver.rootRelease == RootRelease.manager)
+            let deadline = ContinuousClock.now + .seconds(150)
+            while enabled && model.guest?.root.appVersionCode != RootRelease.manager.versionCode && model.alert == nil {
+                try #require(ContinuousClock.now < deadline, "Timed out waiting for the bundled Manager installation")
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            try #require(model.alert == nil, "Manager installation failed: \(String(describing: model.alert))")
+            try #require(model.guest?.root.appVersionCode == RootRelease.manager.versionCode)
+            try #require(model.guest?.root.appInstall?.installed == true)
+            let receipt = try #require(model.guest?.root.appInstall)
+            try #require(receipt.opened == true, "Manager was not seen on screen after installation")
+            let shell = try #require(driver.guestShell)
+            let presence = await KernelSUManager.presence(shell: shell, limit: .seconds(15))
+            try #require(presence == .installed(versionCode: RootRelease.manager.versionCode))
+            if boot == .initial {
+                let saved = try await operations.shell("printf '%s' '\(marker)' > \(markerPath)")
+                try #require(saved.exitCode == 0)
+            }
+            let observed = try await operations.shell("cat \(markerPath)")
+            try #require(observed.exitCode == 0 && observed.text == marker)
             var process = kinfo_proc()
             var size = MemoryLayout<kinfo_proc>.stride
             var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -35,36 +94,61 @@ struct KernelSUGuestTests {
                 try #require(start.engine == .gadgets)
                 try #require(!debuggerAttached)
             }
-            let boot = try await operations.shell("getprop sys.boot_completed; uname -r; getenforce")
-            try #require(boot.exitCode == 0)
-            let lines = boot.text.split(whereSeparator: \.isNewline).map(String.init)
+            let bootInfo = try await operations.shell("getprop sys.boot_completed; uname -r; getenforce")
+            try #require(bootInfo.exitCode == 0)
+            let lines = bootInfo.text.split(whereSeparator: \.isNewline).map(String.init)
             try #require(lines.first == "1")
             try #require(lines.contains(where: { $0.hasPrefix("6.18.") }))
             try #require(lines.contains("Enforcing"))
             let config = try await operations.shell("zcat /proc/config.gz")
             try #require(config.exitCode == 0, "Guest config could not be read")
             let settings = Set(config.text.split(whereSeparator: \.isNewline).map(String.init))
-            for entry in ["CONFIG_KSU=y", "CONFIG_KPROBES=y", "CONFIG_KRETPROBES=y",
-                          "CONFIG_SECURITY_SELINUX=y", "# CONFIG_MODULES is not set"] {
+            let required = ["CONFIG_SECURITY_SELINUX=y", "# CONFIG_MODULES is not set"]
+                + (enabled ? ["CONFIG_KSU=y", "CONFIG_KPROBES=y", "CONFIG_KRETPROBES=y"] : [])
+            let hasKernelSU = settings.contains { $0.hasPrefix("CONFIG_KSU=") }
+            try #require(hasKernelSU == enabled)
+            for entry in required {
                 try #require(settings.contains(entry), "Guest config lacks \(entry)")
             }
             for entry in ["CONFIG_MODULES=y", "CONFIG_KSU_DISABLE_MANAGER=y", "CONFIG_KSU_DISABLE_POLICY=y"] {
                 try #require(!settings.contains(entry), "Guest config unexpectedly has \(entry)")
             }
             let evidence: [String: Any] = [
-                "status": "passed", "profile": profile, "guest_memory_mib": expectedMemory, "vcpus": 2,
+                "status": "passed", "boot": boot.rawValue, "profile": profile, "guest_memory_mib": expectedMemory, "vcpus": 2,
                 "cpu_engine": start.engine?.rawValue ?? "unknown", "debugger_attached": debuggerAttached,
-                "android_boot": lines.first ?? "", "selinux": "Enforcing", "ksu_config": "builtin",
+                "android_boot": lines.first ?? "", "selinux": "Enforcing", "ksu_config": hasKernelSU ? "builtin" : "absent",
+                "root_on": model.rootOn, "process_id": start.processID, "guest_marker": observed.text,
+                "manager_receipt": receipt.installed, "manager_opened_on_install": receipt.opened == true,
+                "android_kernel": session.androidKernel?.rawValue ?? "unknown",
+                "ramdisk": session.ramdisk?.rawValue ?? "unknown",
+                "manager_version_code": model.guest?.root.appVersionCode ?? 0,
                 "linux_modules": "disabled", "kernelsu_manager_authorization": "not-run",
                 "ios_device_enforcement": "not-tested", "apple_id_signing": "not-tested",
             ]
             let data = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys, .prettyPrinted])
-            try data.write(to: directory.appendingPathComponent("ci-guest-evidence.json"), options: .atomic)
+            let file = "ci-\(boot.prefix)guest-evidence.json"
+            try data.write(to: directory.appendingPathComponent(file), options: .atomic)
             print("KERNELSU_CI_GUEST_EVIDENCE \(String(decoding: data, as: UTF8.self))")
             print("KERNELSU_CI_ANDROID_BOOT_CONFIG_SELINUX_PASSED")
-            if environment["ANDARIUM_KSU_FUNCTIONAL"] == "1" {
-                try await KernelSUFunctionalChecks(operations: operations).run()
+            if functional {
+                let checks = KernelSUFunctionalChecks(operations: operations, boot: boot, marker: observed.text,
+                                                      processID: start.processID)
+                try await checks.run()
             }
+        }
+        // The fixture returns only after Android has powered off and Home is visible.
+        if boot == .initial || (boot == .stock && functional) {
+            let model = try #require(launchedModel)
+            let receipt = try #require(model.guest?.root.appInstall)
+            let turnOn = boot == .stock
+            model.setRoot(turnOn)
+            if turnOn {
+                try #require(model.rootWarningShowing && !model.rootOn)
+                model.confirmRoot()
+            }
+            try #require(model.rootOn == turnOn && model.alert?.title == RootWords.reopenTitle)
+            try #require(model.guest?.root.appInstall == receipt)
+            try #require(model.guest?.root.appVersionCode == RootRelease.manager.versionCode)
         }
     }
 }

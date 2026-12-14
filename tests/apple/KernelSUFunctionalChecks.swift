@@ -30,7 +30,9 @@ private nonisolated final class KSUTreeParser: NSObject, XMLParserDelegate {
 final class KernelSUFunctionalChecks {
     private let operations: AdbGuestOperations
     private let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    private var output: URL { documents.appendingPathComponent("KSUResults") }
+    private let boot: GuestTestBoot
+    private let marker: String
+    private var output: URL { documents.appendingPathComponent("KSUResults").appendingPathComponent(boot.rawValue) }
     private var sequence = 0
     private var systemUIWaits = 0
     private var accessibilityUnavailable = false
@@ -39,13 +41,18 @@ final class KernelSUFunctionalChecks {
     private var lastOCRScreenHeight = 0
     private var recordedOCRFallback = false
     private var evidence: [String: Any] = [
-        "status": "running", "manager_package": "me.weishu.kernelsu", "manager_unmodified": true,
-        "manager_identification": "not-run", "userspace_installation": "not-run", "uapi": "not-run",
-        "unprivileged_denial": "not-run", "root_grant": "not-run", "root_revocation": "not-run",
+        "status": "running", "manager_package": "me.weishu.kernelsu",
         "selinux": "not-run", "systemless_modules": "not-run", "ios_device_enforcement": "not-tested",
     ]
 
-    init(operations: AdbGuestOperations) { self.operations = operations }
+    init(operations: AdbGuestOperations, boot: GuestTestBoot, marker: String, processID: Int) {
+        self.operations = operations
+        self.boot = boot
+        self.marker = marker
+        evidence["boot"] = boot.rawValue
+        evidence["guest_marker"] = marker
+        evidence["process_id"] = processID
+    }
 
     private func fixture(_ name: String, _ ext: String) throws -> URL {
         try #require(Bundle(for: KernelSUFunctionalChecks.self).url(forResource: name, withExtension: ext),
@@ -360,7 +367,7 @@ final class KernelSUFunctionalChecks {
 
     private func appProbe(_ phase: String, expectRoot: Bool) async throws -> [String: Any] {
         let package = "org.example.kernelsu.ciprobe"
-        _ = try await shell("am force-stop \(package); am start -W -n \(package)/.MainActivity --es phase \(phase)",
+        _ = try await shell("am force-stop \(package); am start -W -n \(package)/.MainActivity --es phase \(phase) --es marker \(marker)",
                             name: "probe-\(phase)-start", seconds: 90)
         let deadline = ContinuousClock.now + .seconds(120)
         while ContinuousClock.now < deadline {
@@ -368,12 +375,17 @@ final class KernelSUFunctionalChecks {
             if reply.exitCode == 0, let value = try? JSONSerialization.jsonObject(with: reply.stdout) as? [String: Any] {
                 try reply.stdout.write(to: output.appendingPathComponent("probe-\(phase).json"))
                 try #require(value["status"] as? String == "completed", "\(value)")
+                try #require(value["phase"] as? String == phase)
+                try #require(value["guest_marker"] as? String == marker)
                 try #require((value["caller_uid"] as? Int ?? 0) >= 10000)
                 try #require((value["caller_context"] as? String ?? "").contains("untrusted_app"))
                 try #require(value["root"] as? Bool == expectRoot, "\(phase): \(value)")
+                let code = try #require(value["exit_code"] as? Int)
+                let text = try #require(value["output"] as? String)
                 if expectRoot {
-                    let text = value["output"] as? String ?? ""
-                    try #require(text.contains("uid=0(root)") && text.contains("u:r:ksu:s0") && text.contains("Enforcing"))
+                    try #require(code == 0 && text.contains("uid=0(root)") && text.contains("u:r:ksu:s0") && text.contains("Enforcing"))
+                } else {
+                    try #require(code != 0 && !text.contains("uid=0(root)"))
                 }
                 return value
             }
@@ -384,6 +396,28 @@ final class KernelSUFunctionalChecks {
         return [:]
     }
 
+    private func installProbeAndGrant() async throws {
+        try await push(fixture("ksu-probe", "bin"), to: "/data/local/tmp/ksu-ci-probe")
+        let uapi = try await shell("/data/local/tmp/ksu-ci-probe", name: "uapi-probe")
+        let info = try #require(try JSONSerialization.jsonObject(with: uapi.stdout) as? [String: Any])
+        try #require(info["status"] as? String == "passed")
+        try note("uapi", info)
+        try await operations.installApk(at: fixture("ksu-ci-probe", "apk")) { _ in }
+        // The shipping app must install its own Manager. Never repair an installation in the test.
+        let manager = try await shell("pm list packages --show-versioncode me.weishu.kernelsu", name: "bundled-manager")
+        try #require(manager.text.split(whereSeparator: \.isNewline).contains("package:me.weishu.kernelsu versionCode:32767"))
+        try await Task.sleep(for: .seconds(5))
+        try await openManager()
+        try note("manager_identification", "passed")
+        try note("manager_unmodified", true)
+        let before = try await appProbe("before", expectRoot: false)
+        try note("unprivileged_denial", before)
+        try await setRoot(true)
+        let allowed = try await appProbe("allowed", expectRoot: true)
+        try note("root_grant", allowed)
+        try note("userspace_installation", "passed")
+    }
+
     func run() async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         try save()
@@ -392,31 +426,26 @@ final class KernelSUFunctionalChecks {
             try #require(uid.text.contains("uid=2000(shell)") && uid.text.contains("Enforcing"))
             _ = try await shell("cat /proc/meminfo; cat /proc/pressure/memory; wm size; wm density",
                                 name: "initial-resources")
-            try await push(fixture("ksu-probe", "bin"), to: "/data/local/tmp/ksu-ci-probe")
-            let uapi = try await shell("/data/local/tmp/ksu-ci-probe", name: "uapi-probe")
-            let info = try #require(try JSONSerialization.jsonObject(with: uapi.stdout) as? [String: Any])
-            try #require(info["status"] as? String == "passed")
-            try note("uapi", info)
-            try await operations.installApk(at: fixture("ksu-ci-probe", "apk")) { _ in }
-            try await operations.installApk(at: fixture("KernelSU_v3.3.2_32767-release", "apk")) { _ in }
-            try await Task.sleep(for: .seconds(5))
-            try await openManager()
-            try note("manager_identification", "passed")
-            let before = try await appProbe("before", expectRoot: false)
-            try note("unprivileged_denial", before)
-            try await setRoot(true)
-            let allowed = try await appProbe("allowed", expectRoot: true)
-            try note("root_grant", allowed)
-            try note("userspace_installation", "passed")
-            // Restarting Manager exercises reading the policy back before revoking it.
-            try await setRoot(false)
-            let revoked = try await appProbe("revoked", expectRoot: false)
-            try note("root_revocation", revoked)
+            // The initial grant stays in place throughout the stock boot. Only
+            // the last launch changes that policy, after testing it again.
+            switch boot {
+            case .initial:
+                try await installProbeAndGrant()
+            case .stock:
+                let denied = try await appProbe("stock", expectRoot: false)
+                try note("stock_denial", denied)
+            case .restored:
+                let restored = try await appProbe("restored", expectRoot: true)
+                try note("restored_grant", restored)
+                try await setRoot(false)
+                let revoked = try await appProbe("revoked", expectRoot: false)
+                try note("root_revocation", revoked)
+            }
             let enforcing = try await shell("getenforce; getprop sys.boot_completed", name: "final-state")
             try #require(enforcing.text.split(whereSeparator: \.isNewline).map(String.init) == ["Enforcing", "1"])
             try note("selinux", "Enforcing")
             try note("status", "passed")
-            print("KERNELSU_CI_MANAGER_GRANT_REVOKE_PASSED")
+            print("KERNELSU_CI_FUNCTIONAL_BOOT_PASSED \(boot.rawValue)")
         } catch {
             evidence["status"] = "failed"
             evidence["error"] = String(describing: error)

@@ -36,28 +36,67 @@ profiles 对 `CONFIG_MODULES` 放开限制；内建 KernelSU profile 保留 Andr
 
 ## App 集成
 
-原 Andarium App 主程序可在 runtime ABI 兼容时复用。最终需要重建承载内核的
-`KRuntime_Android_6_18_4K.framework`，替换到匹配版本的原 IPA，再重签、打包。
-`Experimental Andarium IPA and Android runtime` workflow 接受内核 CI run ID，
-在 Xcode 27 arm64 runner 上构建 device 与 Simulator runtime。device 任务输出需重新签名的
-实验 IPA；Simulator 任务通过真实 Android 启动测试检查内建 KernelSU 配置及 SELinux。
-两种产物都比对 framework 中的内核字节与输入 bundle，并保存阶段日志和审计报告。
-Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不更新 accepted descriptor。
-`constrained` Simulator profile 移除两项内存 entitlement，在无调试器附着、CPU gadget
-解释执行、1536 MiB guest 内存下检查启动，并运行现有的内存权限与地址空间判定单测。
-报告检查实际启动记录和链接后的 entitlement；Simulator 不执行真机的签名、Jetsam 和地址空间限制，
-此 profile 不代表 Apple ID 自签真机验证。
-`roomy` profile 将 guest 内存增至 3072 MiB，仍使用 2 个 vCPU、gadget 引擎、无调试器
-和无额外内存 entitlement，用于比较更充足内存下的功能结果；同样不代表真机可用额度。
-启用 `kernelsu_functional` 时，CI 安装固定官方签名的 Manager 和普通权限测试 APK，
-检查驱动 IOCTL、未授权访问拒绝，以及 Manager 界面的授权、`su`、撤销闭环。
-用户态输入由 `kernelsu-userspace.lock.json` 固定并验证与内核的 UAPI、ksud 源码一致；
-只有完整闭环的实际结果才标记 Manager 授权通过。
-首次启动的 System UI 无响应弹窗会留存截图、内存和事件日志，再最多点击三次 Wait；
-不会跳过 Manager 状态、普通应用 UID 或授权/撤销检查。
-功能 UI 自动化使用已锁定的 `KERNARIUM_DISPLAY_SCALE=1` 降低 Android guest 显示分辨率；
-普通 guest 启动测试仍使用默认显示配置。UI 树不可读取时使用 iOS Vision OCR，
-并将页面身份、控件来源、点击位置与截图随测试工件保留。
+Android 停止后，首页的「Root权限（KernelSU）」决定下一次启动使用哪个内核。新虚拟机默认关闭，
+旧版 Magisk 的开关和安装记录不会启用 KernelSU。首次开启需要确认。**如果本次运行已经启动过另一个内核，
+请完全退出 Andarium，重新打开后再启动 Android。** 只在 Android 内点重启无法更换内核。
+
+- **关闭**时启动普通内核。两个内核共用同一个 Android 数据盘，切换不会卸载 Manager、删除应用或撤销已保存的授权。
+- **开启**时启动内建 KernelSU 的内核。Andarium 按需安装随包的官方 KernelSU Manager v3.3.2（32767），
+  安装后尝试打开它。每个应用的授权和撤销都在 Android 内的 Manager 中操作。再次开启后，原有授权可能恢复生效。
+  用户自行卸载后，首页可提供「重新安装」。
+- **恢复与回退**使用普通内核。启动记录确认 KernelSU 在 Android 就绪前发生指定故障时，首页会显示已暂停，
+  后续启动使用普通内核，直到用户选择重试或关闭。进入恢复模式时如提示重新打开，请重开后再次选择恢复模式。
+
+### 构建与资源
+
+手动运行 `Experimental Andarium IPA and Android runtime`，传入成功的 `kernelsu-builtin-probe` 运行 ID。
+Apple 构建从固定源码一起重建 Andarium 主程序和 runtime（API 58）。`ios` 任务生成未签名的实验 IPA，
+`ios-simulator` 任务构建并运行模拟器测试。实验产物不更新正式发布描述文件。
+
+`apple-assets.lock.json` 固定普通内核、Android 17 / LineageOS 24 r33 系统及其 AOT 输入。
+`kernelsu-userspace.lock.json` 固定官方 Manager。构建逐一比对两份内核及其配置，检查 framework、
+应用和 IPA 中的内核段与资源。应用使用原始系统盘、发布清单和启动文件，保留 AOT 绑定。
+清单中保留原始元数据，应用不读取旧 Root 配置来选内核，也不打包 Magisk APK 或修改版启动镜像。
+本流程不重编 Android ROM，也不改变已有实例的语言。
+
+### 为新编译的 ROM 设置简体中文
+
+在独立的 x86_64 Linux 构建环境准备源码。下面的选项只改 LineageOS 产品配置，
+不影响 Apple 工作流使用的 r33 预编译镜像。默认使用新工作目录，不能覆盖现有源码。
+
+```sh
+python3 scripts/prepare_sources.py --work .work/rom-zh-cn --rom-zh-cn
+```
+
+`patches/kernarium-rom-zh-CN.patch` 在继承父产品之前加入 `PRODUCT_LOCALES += zh_CN`，
+保留首次开机向导的语言页。`source-receipt.json` 记录补丁摘要。按生成的
+`kernarium/android/lineage-24/README.md` 准备 AOSP 工作区并构建 `lineage_andarium`。
+上游预检要求至少 64 GiB 内存和 400 GiB 可用空间。构建后将 `TARGET_FILES` 指向
+`lineage_andarium-target_files.zip`，在本仓库根目录执行以下检查。
+
+```sh
+python3 scripts/check_rom_locale.py --target-files "$TARGET_FILES"
+```
+
+检查器要求系统和产品分区的 `ro.product.locale` 都是 `zh-CN`，并核对产品名和记录归档摘要。
+发布前仍需通过上游完整校验，重新生成系统盘、发布清单和匹配的 AOT 文件，再更新 Apple 输入锁。
+用空白数据盘验收向导的默认语言，另用已有实例检查用户选择是否保留。当前 r33 可在首次开机向导手动选简体中文。
+
+### Simulator 验收
+
+| 运行方式 | 冷启动顺序 | 检查内容 |
+| --- | --- | --- |
+| 默认 | KernelSU → 普通 | 新实例默认关闭、开启确认、应用自行安装并打开 Manager、切回普通内核后的包版本与安装记录 |
+| `kernelsu_functional=true` | KernelSU → 普通 → KernelSU | 首次拒绝、Manager 授权后允许、保留授权切到普通内核后拒绝、切回后恢复允许、Manager 撤销后拒绝 |
+
+每次启动使用独立宿主进程、同一台 Simulator 和同一份数据盘。报告核对 XCTest 摘要、数据标记、内核配置、
+原版 ramdisk 和 SELinux Enforcing。功能测试只额外安装普通测试 APK 和检查工具，核对应用 UID 与五次原始结果。
+本地 Python 测试使用合成回执，实际授权结论取自 Simulator 的功能测试。
+
+`standard` 使用 2048 MiB，`constrained` 和 `roomy` 分别使用 1536 和 3072 MiB，均为 2 个 vCPU。
+后两种配置移除两项内存 entitlement，检查无调试器时的 gadget 解释执行，并运行内存权限与地址空间判定单测。
+功能测试设置 `KERNARIUM_DISPLAY_SCALE=1`，UI 树不可用时用 Vision OCR 并保留操作证据。
+真机签名、Jetsam、LiveContainer 和免 JIT 运行需要在设备上单独验收。
 
 18 Pro Max 512 GB 的真机初始配置建议见 [设备资源配置](docs/device-resource-budget.md)。
 
@@ -66,6 +105,7 @@ Simulator 测试不证明真机 IPA 执行或 Manager 授权。实验 bundle 不
 ```sh
 python3 -m unittest discover -s tests -v
 bash -n scripts/build-darwin.sh
+bash -n scripts/build-apple.sh
 cmake -S tests/relocation -B out/relocation-tests
 cmake --build out/relocation-tests
 ctest --test-dir out/relocation-tests --output-on-failure

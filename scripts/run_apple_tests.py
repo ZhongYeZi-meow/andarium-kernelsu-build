@@ -7,12 +7,49 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import uuid
 
-from apple_test_profile import settings, validate_guest
+from apple_test_profile import (BOOT_BUNDLES, boot_prefix, boot_sequence, read_boot_evidence, settings,
+                                validate_guest, validate_xctest)
+from validate_ksu_functional import validate as validate_functional
 
 
 def run(*args, timeout=180, check=True, **kw):
     return subprocess.run(args, check=check, timeout=timeout, stdin=subprocess.DEVNULL, **kw)
+
+
+def run_boot(work, output, udid, env, profile, boot, functional):
+    prefix = boot_prefix(boot)
+    result = output / BOOT_BUNDLES[boot]
+    manager_ui = functional and boot != "stock"
+    env = dict(env, TEST_RUNNER_ANDARIUM_CI_BOOT=boot,
+               TEST_RUNNER_ANDARIUM_KSU_FUNCTIONAL="1" if functional else "0")
+    execution = run("xcodebuild", "test-without-building", "-project", "Andarium/Andarium.xcodeproj",
+        "-scheme", "Andarium", "-configuration", "Debug", "-derivedDataPath", str(work / "derived-simulator"),
+        "-destination", "platform=iOS Simulator,id=" + udid, "-resultBundlePath", str(result),
+        "-only-testing:AndariumTests/KernelSUGuestTests", "-parallel-testing-enabled", "NO",
+        "-maximum-test-execution-time-allowance", "3000" if manager_ui else "1500",
+        "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
+        timeout=3300 if manager_ui else 1800, check=False, cwd=work / "kernarium", env=env)
+    summary = json.loads(subprocess.check_output(
+        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
+    (output / (prefix + "xctest-summary.json")).write_text(json.dumps(summary, indent=2) + "\n")
+    container = Path(subprocess.check_output(
+        ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
+    functional_dir = container / "Documents/KSUResults" / boot
+    if functional and functional_dir.is_dir():
+        shutil.copytree(functional_dir, output / "ksu-functional" / boot)
+    guest_path = container / "Library/TestGuests/kernelsu-ci" / ("ci-" + prefix + "guest-evidence.json")
+    if guest_path.is_file():
+        shutil.copy2(guest_path, output / (prefix + "guest-evidence.json"))
+    execution.check_returncode()
+    validate_xctest(summary, udid)
+    if not guest_path.is_file():
+        raise ValueError(f"missing {boot} evidence in the app container")
+    evidence = json.loads(guest_path.read_text())
+    validate_guest(evidence, profile, boot)
+    if evidence["guest_marker"] != env["TEST_RUNNER_ANDARIUM_CI_MARKER"]:
+        raise ValueError("guest data marker does not match this Simulator run")
 
 
 def test(work, output):
@@ -33,55 +70,39 @@ def test(work, output):
     try:
         run("xcrun", "simctl", "boot", udid)
         run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=300)
-        result = output / "AndroidBoot.xcresult"
         env = dict(os.environ, TEST_RUNNER_ANDARIUM_GUEST_INSTANCE="kernelsu-ci",
                    TEST_RUNNER_KERNARIUM_AUDIO_OUTPUT="null", TEST_RUNNER_ANDARIUM_HAPTICS="0",
-                   TEST_RUNNER_ANDARIUM_CI_PROFILE=profile,
+                   TEST_RUNNER_ANDARIUM_CI_PROFILE=profile, TEST_RUNNER_ANDARIUM_CI_MARKER=uuid.uuid4().hex,
                    TEST_RUNNER_KERNARIUM_GUEST_MEMORY_MIB=str(configuration["guest_memory_mib"]),
                    TEST_RUNNER_KERNARIUM_VCPU_COUNT=str(configuration["vcpus"]))
         functional = os.environ.get("KERNELSU_FUNCTIONAL") == "1"
         if functional:
             shutil.copy2(work / "ksu-fixtures/fixture-receipt.json", output / "ksu-fixture-receipt.json")
-            env["TEST_RUNNER_ANDARIUM_KSU_FUNCTIONAL"] = "1"
             env["TEST_RUNNER_KERNARIUM_DISPLAY_SCALE"] = "1"
         if configuration["force_gadgets"]:
             env.update(TEST_RUNNER_ANDARIUM_JIT="0", TEST_RUNNER_KERNARIUM_EXECUTION_ENGINE="gadgets",
                        TEST_RUNNER_ANDARIUM_JIT_DEBUGGER="0")
-        execution = run("xcodebuild", "test-without-building", "-project", "Andarium/Andarium.xcodeproj",
-            "-scheme", "Andarium", "-configuration", "Debug", "-derivedDataPath", str(work / "derived-simulator"),
-            "-destination", "platform=iOS Simulator,id=" + udid, "-resultBundlePath", str(result),
-            "-only-testing:AndariumTests/KernelSUGuestTests", "-parallel-testing-enabled", "NO",
-            "-maximum-test-execution-time-allowance", "3000" if functional else "1500",
-            "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
-            timeout=3300 if functional else 1800, check=False, cwd=work / "kernarium", env=env)
-        summary = json.loads(subprocess.check_output(
-            ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)], timeout=120))
-        (output / "xctest-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-        container = Path(subprocess.check_output(
-            ["xcrun", "simctl", "get_app_container", udid, "com.imxieyi.andarium", "data"], timeout=60).decode().strip())
-        if (container / "Documents/KSUResults").is_dir():
-            shutil.copytree(container / "Documents/KSUResults", output / "ksu-functional")
-        guest_path = container / "Library/TestGuests/kernelsu-ci/ci-guest-evidence.json"
-        if guest_path.is_file():
-            shutil.copy2(guest_path, output / "guest-evidence.json")
-        execution.check_returncode()
-        if summary.get("passedTests", 0) < 1 or summary.get("failedTests", 0) != 0 or summary.get("skippedTests", 0) != 0:
-            raise ValueError("no completed Android boot test in xcresult")
-        guest_evidence = json.loads((output / "guest-evidence.json").read_text())
-        validate_guest(guest_evidence, profile)
+        marker = env["TEST_RUNNER_ANDARIUM_CI_MARKER"]
+        for boot in boot_sequence(functional):
+            run_boot(work, output, udid, env, profile, boot, functional)
+        launches = read_boot_evidence(output, profile, functional, udid, marker)
+        guest_evidence = launches["initial"]
         if functional:
-            from validate_ksu_functional import validate
-            validate(output / "ksu-functional/result.json")
+            validate_functional(output / "ksu-functional", launches)
         (output / "runtime-test.json").write_text(json.dumps({
             "status": "passed", "platform": "ios-simulator", "android_boot": "passed",
-            "guest_config_and_selinux": "passed",
+            "guest_config_and_selinux": "passed", "simulator_udid": udid, "guest_marker": marker,
+            "stock_denies_previously_granted_app": "passed" if functional else "not-run",
+            "grant_survives_switch": "passed" if functional else "not-run",
+            "restored_result_bundle": BOOT_BUNDLES["restored"] if functional else None,
             "kernelsu_manager_authorization": "passed" if functional else "not-run",
             "functional_display_scale": "1" if functional else "default",
             "profile": profile, "guest_memory_mib": configuration["guest_memory_mib"],
             "cpu_engine": guest_evidence["cpu_engine"], "debugger_attached": guest_evidence["debugger_attached"],
             "memory_entitlements_absent": entitlement_audit["memory_entitlements_absent"],
             "ios_device_enforcement": "not-tested", "apple_id_signing": "not-tested",
-            "device_ipa_execution": "not-run", "result_bundle": result.name}, indent=2) + "\n")
+            "device_ipa_execution": "not-run", "result_bundle": BOOT_BUNDLES["initial"],
+            "stock_result_bundle": BOOT_BUNDLES["stock"], "stock_boot_after_switch_off": "passed"}, indent=2) + "\n")
     finally:
         # Preserve the failed launch as well as a passing run before deleting it.
         for arguments in (("io", udid, "screenshot", str(output / "simulator.png")),

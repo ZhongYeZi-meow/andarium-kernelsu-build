@@ -8,7 +8,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from report import file_sha256
-from apple_test_profile import settings, validate_guest
+from apple_test_profile import BOOT_BUNDLES, read_boot_evidence, settings
 from validate_ksu_functional import validate as validate_functional
 
 
@@ -31,17 +31,26 @@ def collect(output: Path):
         app_ok = json.loads(app.read_text()).get("status") == "passed"
         if platform == "ios":
             app_ok = app_ok and ipa.is_file() and ipa.stat().st_size > 0
-    boot_ok = (platform == "ios-simulator" and stages["execution"] == "success" and execution.is_file()
-               and json.loads(execution.read_text()).get("status") == "passed")
-    if boot_ok:
+    functional_requested = platform == "ios-simulator" and os.environ.get("KERNELSU_FUNCTIONAL") == "1"
+    boot_ok = False
+    if platform == "ios-simulator" and stages["execution"] == "success":
         try:
-            validate_guest(json.loads((output / "guest-evidence.json").read_text()), profile)
-            entitlements = json.loads((output / "simulator-entitlements-audit.json").read_text())
-            boot_ok = entitlements.get("status") == "passed" and entitlements.get("profile") == profile
+            run = json.loads(execution.read_bytes())
+            if (not isinstance(run, dict) or run.get("status") != "passed" or run.get("profile") != profile
+                    or run.get("platform") != platform or run.get("android_boot") != "passed"
+                    or run.get("stock_boot_after_switch_off") != "passed"
+                    or run.get("result_bundle") != BOOT_BUNDLES["initial"]
+                    or run.get("stock_result_bundle") != BOOT_BUNDLES["stock"]):
+                raise ValueError("missing or conflicting runtime summary")
+            launches = read_boot_evidence(output, profile, functional_requested, run.get("simulator_udid"),
+                                          run.get("guest_marker"))
+            entitlements = json.loads((output / "simulator-entitlements-audit.json").read_bytes())
+            boot_ok = (isinstance(entitlements, dict) and entitlements.get("status") == "passed"
+                       and entitlements.get("profile") == profile)
             if configuration["remove_memory_entitlements"]:
                 boot_ok = boot_ok and entitlements.get("memory_entitlements_absent") is True
-        except (OSError, ValueError):
-            boot_ok = False
+        except (OSError, ValueError) as error:
+            print(f"Simulator evidence rejected: {error}")
     memory_policy_ok = False
     if stages["memory_policy"] == "success":
         try:
@@ -52,14 +61,18 @@ def collect(output: Path):
                                     for tag in ("skipped", "failure", "error")) for c in cases))
         except (OSError, ET.ParseError):
             memory_policy_ok = False
-    functional_requested = platform == "ios-simulator" and os.environ.get("KERNELSU_FUNCTIONAL") == "1"
     functional_ok = False
     if functional_requested and boot_ok:
         try:
-            validate_functional(output / "ksu-functional/result.json")
+            if (run.get("restored_result_bundle") != BOOT_BUNDLES["restored"]
+                    or any(run.get(key) != "passed" for key in ("kernelsu_manager_authorization",
+                            "stock_denies_previously_granted_app", "grant_survives_switch"))):
+                raise ValueError("missing switch authorization summary")
+            validate_functional(output / "ksu-functional", launches)
             functional_ok = True
-        except (OSError, ValueError):
-            functional_ok = False
+        except (OSError, ValueError) as error:
+            print(f"Authorization evidence rejected: {error}")
+    authorization = "passed" if functional_ok else "not-verified" if functional_requested else "not-run"
     result = {"schema": 1, "platform": platform, "kernel_run": os.environ["KERNEL_RUN"],
               "simulator_profile": profile if platform == "ios-simulator" else "not-applicable",
               "memory_policy_tests": "passed" if memory_policy_ok else "not-verified",
@@ -67,8 +80,11 @@ def collect(output: Path):
               "application_build": "passed" if app_ok else "not-verified",
               "ipa": "built-unsigned" if app_ok and platform == "ios" and ipa.is_file() else "not-built",
               "simulator_android_boot": "passed" if boot_ok else "not-verified",
+              "stock_boot_after_switch_off": "passed" if boot_ok else "not-verified",
               "device_ipa_execution": "not-run",
-              "kernelsu_manager_authorization": "passed" if functional_ok else "not-verified" if functional_requested else "not-run",
+              "kernelsu_manager_authorization": authorization,
+              "stock_denies_previously_granted_app": authorization,
+              "grant_survives_switch": authorization,
               "apple_id_signing": "not-tested", "ios_device_enforcement": "not-tested",
               "release_eligible": False,
               "inventory": {p.relative_to(output).as_posix(): {"size": p.stat().st_size, "sha256": file_sha256(p)}

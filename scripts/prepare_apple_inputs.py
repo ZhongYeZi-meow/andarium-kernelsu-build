@@ -11,6 +11,7 @@ import time
 
 from prepare_sources import ROOT, load_pins
 from report import file_sha256
+from dual_kernel import check_kernel_pair, manager_asset, stage_system
 
 
 def run(*args, **kwargs):
@@ -56,15 +57,18 @@ def consume(work: Path, incoming: Path, kernel_run: str, output: Path):
         "--compatible", "--expected-family", "android-6.18", "--expected-slice", "arm64",
         "--expected-release-series", "6.18")
     output.mkdir(parents=True, exist_ok=True)
+    stock = Path((work / "stock-bundle-path.txt").read_text().strip())
+    pair = check_kernel_pair(stock, bundle, receipt)
+    (output / "kernel-pair.json").write_text(json.dumps(pair, indent=2) + "\n")
     (output / "consumer-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n")
     (work / "kernel-bundle-path.txt").write_text(str(bundle) + "\n")
 
 
-def assets(work: Path):
+def assets(work: Path, output: Path):
     pins = json.loads((ROOT / "apple-assets.lock.json").read_text())
     destination = work / "android-inputs"
     destination.mkdir()
-    for asset in pins["assets"]:
+    for asset in [*pins["assets"], pins["stock_kernel"]]:
         path = destination / asset["name"]
         url = f'https://github.com/{pins["repository"]}/releases/download/{pins["tag"]}/{asset["name"]}'
         run("curl", "--fail", "--location", "--retry", "3", "--max-time", "1200",
@@ -78,7 +82,23 @@ def assets(work: Path):
     aot = destination / (release.name + "-aot")
     run(sys.executable, str(kernarium / "android/lineage-24/tools/install-release.py"),
         "--source", str(release), "--aot-artifact", str(aot))
-    run(sys.executable, str(kernarium / "Andarium/scripts/stage-system-image.py"))
+    upstream = work / "verified-upstream-system"
+    run(sys.executable, str(kernarium / "Andarium/scripts/stage-system-image.py"), "--output", str(upstream))
+    stock = destination / pins["stock_kernel"]["name"].removesuffix(".tar.gz")
+    run(sys.executable, str(kernarium / "kernel/common/artifacts/verify-kernel-artifact.py"),
+        "--artifact", str(stock), "--common-root", str(kernarium / "kernel/common"),
+        "--abi-metadata", str(kernarium / "kernel/common/abi/identity.env"),
+        "--compatible", "--expected-family", "android-6.18", "--expected-slice", "arm64",
+        "--expected-release-series", "6.18", "--descriptor",
+        str(kernarium / "kernel/mainline-6.18/artifacts/accepted-android-4k.env"))
+    (work / "stock-bundle-path.txt").write_text(str(stock) + "\n")
+    lock, asset = manager_asset()
+    manager = destination / asset["name"]
+    url = f'https://github.com/{lock["repository"]}/releases/download/{lock["tag"]}/{asset["name"]}'
+    run("curl", "--fail", "--location", "--retry", "3", "--max-time", "300", "--output", str(manager), url)
+    staged = stage_system(upstream, manager, kernarium / ".build/andarium-system")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "staged-android.json").write_text(json.dumps(staged, indent=2) + "\n")
 
 
 def fetch_kernel(kernel_run: str, incoming: Path, repository: str):
@@ -109,7 +129,7 @@ if __name__ == "__main__":
     parser.add_argument("--repository")
     args = parser.parse_args()
     if args.phase == "assets":
-        assets(args.work.resolve())
+        assets(args.work.resolve(), args.output.resolve())
     else:
         incoming = args.work.resolve() / "kernel-run"
         fetch_kernel(args.kernel_run, incoming, args.repository)

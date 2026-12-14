@@ -11,5 +11,17 @@
       "name": "lineage24-mainline6.18-4k-20261201-los24-r33-aot.tar.gz",
       "sha256": "ea0d65feaf759e12eb488c12e4a0516bc9ba9dea5395040331741607b0ae2856"
     }
-  ]
+  ],
+  "stock_kernel": {
+    "name": "android-6.18-arm64-4k-order3-fix-d1.tar.gz",
+    "sha256": "4c193d43493822c6d263e8d5683bb1783b3ae761a9d0660d35c55117f67dd8a4",
+    "kernel_sha256": "209fab942df840e482ae5cf14be03fe85336b8f0e932e0f623470a7e32776761",
+    "config_sha256": "f58686bd0e81643eee5e8e5ee87d6433f5f40c497475252e0494aa74bdea2181"
+  },
+  "system_files": {
+    "boot/kernel-command-line.txt": "4204d28f1ef1f71a869830c86f2d0547477e8220e682769f084fa24e31ff85fa",
+    "release-manifest.json": "114b26605c5e3f5e3887fd053b8d7937e4490500d5598da782c77876bc7e8a19",
+    "guest/partition-layout.json": "83d8fa2d3ee02e44ffdafd592f6c0a00d41706d98dc9eb6b614be89a86f3c50b",
+    "guest/system.img": "e3ebe5bb47f59e14d8d46dc11cf9b22df1a947e38366d9d6c173ca407413344c"
+  }
 }

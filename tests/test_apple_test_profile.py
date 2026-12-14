@@ -9,7 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from apple_test_profile import MEMORY_KEYS, audit, prepare, simulated_entitlements, validate_guest
+from apple_test_profile import MEMORY_KEYS, audit, prepare, simulated_entitlements, validate_guest, validate_switch
 
 
 def image(entitlements):
@@ -63,7 +63,10 @@ class Profiles(unittest.TestCase):
     def test_resource_and_engine_evidence_cannot_be_assumed_from_launch_settings(self):
         evidence = {"status": "passed", "profile": "constrained", "guest_memory_mib": 1536, "vcpus": 2,
                     "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled"}
+                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
+                    "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
+                    "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
+                    "guest_marker": "a" * 32, "process_id": 101}
         validate_guest(evidence, "constrained")
         for key, wrong in (("guest_memory_mib", 2048), ("vcpus", 4), ("cpu_engine", "jit"),
                            ("debugger_attached", True), ("profile", "standard"), ("android_boot", "0"),
@@ -74,9 +77,33 @@ class Profiles(unittest.TestCase):
     def test_roomy_requires_actual_three_gib_without_relaxing_engine_checks(self):
         evidence = {"status": "passed", "profile": "roomy", "guest_memory_mib": 3072, "vcpus": 2,
                     "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
-                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled"}
+                    "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
+                    "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
+                    "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
+                    "guest_marker": "a" * 32, "process_id": 101}
         validate_guest(evidence, "roomy")
         for key, wrong in (("guest_memory_mib", 1536), ("guest_memory_mib", 4096), ("vcpus", 4),
                            ("cpu_engine", "jit"), ("debugger_attached", True), ("selinux", "Permissive")):
             with self.subTest(key=key, value=wrong), self.assertRaises(ValueError):
                 validate_guest({**evidence, key: wrong}, "roomy")
+
+    def test_switch_requires_observed_kernel_manager_and_a_reopened_guest(self):
+        first = {"status": "passed", "profile": "standard", "guest_memory_mib": 2048, "vcpus": 2,
+                 "cpu_engine": "gadgets", "debugger_attached": False, "android_boot": "1",
+                 "selinux": "Enforcing", "ksu_config": "builtin", "linux_modules": "disabled",
+                 "boot": "initial", "android_kernel": "kernelsu", "ramdisk": "stock", "root_on": True,
+                 "manager_version_code": 32767, "manager_receipt": True, "manager_opened_on_install": True,
+                 "guest_marker": "a" * 32, "process_id": 101}
+        second = dict(first, boot="stock", android_kernel="stock", ksu_config="absent", root_on=False, process_id=102)
+        validate_switch(first, second, "standard")
+        for field in ("android_kernel", "ramdisk", "root_on", "manager_receipt", "manager_opened_on_install",
+                      "manager_version_code", "process_id", "guest_marker", "ksu_config"):
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                validate_switch({k: v for k, v in first.items() if k != field}, second, "standard")
+        for field, value in (("android_kernel", "kernelsu"), ("ksu_config", "builtin"), ("ramdisk", "root"),
+                             ("ramdisk", "recovery"), ("root_on", True), ("root_on", 0), ("process_id", 101),
+                             ("process_id", True), ("guest_marker", "b" * 32), ("manager_receipt", False),
+                             ("manager_version_code", 31000), ("manager_version_code", "32767"),
+                             ("manager_opened_on_install", False), ("selinux", "Permissive")):
+            with self.subTest(wrong=field, value=value), self.assertRaises(ValueError):
+                validate_switch(first, {**second, field: value}, "standard")

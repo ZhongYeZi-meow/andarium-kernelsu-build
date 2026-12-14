@@ -3,8 +3,10 @@
 """Configure an isolated Simulator test without claiming iOS device enforcement."""
 import argparse
 import json
+import math
 from pathlib import Path
 import plistlib
+import re
 import struct
 import xml.etree.ElementTree as ET
 
@@ -99,8 +101,58 @@ def audit(app, output, profile):
     return result
 
 
-def validate_guest(evidence, profile):
+BOOT_BUNDLES = {"initial": "AndroidBoot.xcresult", "stock": "StockBoot.xcresult",
+                "restored": "RestoredBoot.xcresult"}
+
+
+def boot_sequence(functional):
+    return ("initial", "stock", "restored") if functional else ("initial", "stock")
+
+
+def boot_prefix(boot):
+    return "" if boot == "initial" else boot + "-"
+
+
+def validate_xctest(summary, udid, previous_finish=0):
+    """Each selected test must complete once on this Simulator, in launch order."""
+    if not isinstance(summary, dict) or summary.get("result") != "Passed":
+        raise ValueError("missing passing XCTest result")
+    targets = summary.get("devicesAndConfigurations")
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict):
+        raise ValueError("expected one XCTest destination")
+    device = targets[0].get("device")
+    if (not isinstance(device, dict) or not isinstance(udid, str) or not udid
+            or device.get("deviceId") != udid or device.get("platform") != "iOS Simulator"):
+        raise ValueError("XCTest ran on a different Simulator")
+    for item in (summary, targets[0]):
+        for key, count in (("passedTests", 1), ("skippedTests", 0), ("failedTests", 0), ("expectedFailures", 0)):
+            if type(item.get(key)) is not int or item[key] != count:
+                raise ValueError("missing or inconsistent XCTest counts")
+    start, finish = summary.get("startTime"), summary.get("finishTime")
+    if (type(summary.get("totalTestCount")) is not int or summary["totalTestCount"] != 1
+            or not all(type(t) in (int, float) and 0 < t < 1e12 and math.isfinite(t) for t in (start, finish))
+            or start < previous_finish or finish <= start):
+        raise ValueError("invalid or out-of-order XCTest summary")
+    return finish
+
+
+def validate_guest(evidence, profile, boot="initial"):
     configuration = settings(profile)
+    if not isinstance(evidence, dict) or boot not in BOOT_BUNDLES or evidence.get("boot") != boot:
+        raise ValueError("invalid guest evidence or kernel")
+    enabled = boot != "stock"
+    kernel = "kernelsu" if enabled else "stock"
+    if (evidence.get("android_kernel") != kernel or evidence.get("ramdisk") != "stock"
+            or evidence.get("root_on") is not enabled
+            or evidence.get("ksu_config") != ("builtin" if enabled else "absent")):
+        raise ValueError("kernel, ramdisk, switch and running configuration do not agree")
+    if (type(evidence.get("manager_version_code")) is not int or evidence["manager_version_code"] != 32767
+            or evidence.get("manager_receipt") is not True or evidence.get("manager_opened_on_install") is not True):
+        raise ValueError("missing bundled Manager installation, opening or package evidence")
+    marker = evidence.get("guest_marker")
+    if (not isinstance(marker, str) or not re.fullmatch(r"[0-9a-f]{32}", marker)
+            or type(evidence.get("process_id")) is not int or evidence["process_id"] <= 0):
+        raise ValueError("missing guest continuity or launch identity")
     if evidence.get("status") != "passed" or evidence.get("profile") != profile:
         raise ValueError("missing guest test evidence for the requested profile")
     if evidence.get("guest_memory_mib") != configuration["guest_memory_mib"] or evidence.get("vcpus") != 2:
@@ -109,8 +161,37 @@ def validate_guest(evidence, profile):
                                           or evidence.get("debugger_attached") is not False):
         raise ValueError(f"{profile} test needs the gadget engine with no debugger")
     if (evidence.get("android_boot") != "1" or evidence.get("selinux") != "Enforcing"
-            or evidence.get("ksu_config") != "builtin" or evidence.get("linux_modules") != "disabled"):
+            or evidence.get("linux_modules") != "disabled"):
         raise ValueError("guest boot, KernelSU config or SELinux evidence is incomplete")
+
+
+def validate_switch(enabled, stock, profile, restored=None):
+    """A single Android data disk, a different process for each cold launch."""
+    launches = {"initial": enabled, "stock": stock}
+    if restored is not None:
+        launches["restored"] = restored
+    for boot, evidence in launches.items():
+        validate_guest(evidence, profile, boot)
+    if (len({e["process_id"] for e in launches.values()}) != len(launches)
+            or len({e["guest_marker"] for e in launches.values()}) != 1):
+        raise ValueError("boots must use separate processes and the same Android data")
+    return launches
+
+
+def read_boot_evidence(output, profile, functional, udid, marker):
+    """Recheck the saved files in both the runner and the independent report step."""
+    launches = {}
+    finish = 0
+    for boot in boot_sequence(functional):
+        prefix = boot_prefix(boot)
+        summary = json.loads((output / (prefix + "xctest-summary.json")).read_text())
+        finish = validate_xctest(summary, udid, finish)
+        guest = json.loads((output / (prefix + "guest-evidence.json")).read_text())
+        validate_guest(guest, profile, boot)
+        if guest["guest_marker"] != marker:
+            raise ValueError("guest data marker does not match this Simulator run")
+        launches[boot] = guest
+    return validate_switch(launches["initial"], launches["stock"], profile, launches.get("restored"))
 
 
 if __name__ == "__main__":

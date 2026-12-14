@@ -20,7 +20,7 @@ on:
         options: [standard, constrained, roomy]
         default: standard
       kernelsu_functional:
-        description: Install official Manager and test root grant/revocation in the Android guest
+        description: Verify Manager grant, stock denial, restored grant and revocation in one Android guest
         type: boolean
         default: false
 
@@ -229,10 +229,10 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh app 2>&1 | tee "$OUTPUT_ROOT/app.log"
-      - name: Boot Android and check KernelSU config in Simulator
+      - name: Check kernel switching and optional authorization across Simulator launches
         id: execution
         if: matrix.platform == 'ios-simulator'
-        timeout-minutes: 60
+        timeout-minutes: ${{ inputs.kernelsu_functional && 170 || 105 }}
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh test 2>&1 | tee "$OUTPUT_ROOT/execution.log"

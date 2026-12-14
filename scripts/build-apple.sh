@@ -26,8 +26,13 @@ dependencies)
     ;;
 runtime)
     bundle=$(cat "$WORK_ROOT/kernel-bundle-path.txt")
+    stock=$(cat "$WORK_ROOT/stock-bundle-path.txt")
     preset="kernarium-ios-$sdk-android"
-    cmake --preset "$preset" -DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$bundle" \
+    stock_sha=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["stock"])' "$OUTPUT_ROOT/kernel-pair.json")
+    ksu_sha=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["kernelsu"])' "$OUTPUT_ROOT/kernel-pair.json")
+    cmake --preset "$preset" -DANDARIUM_STOCK_BUNDLE="$stock" \
+        -DANDARIUM_STOCK_SHA256="$stock_sha" -DANDARIUM_KSU_SHA256="$ksu_sha" \
+        -DUML_ANDROID17_KERNEL_ARTIFACT_DIR="$bundle" \
         -DPython3_EXECUTABLE="$(command -v python3)"
     cmake --build --preset "$preset" --parallel 3
     bash Kernarium/scripts/package-ios-frameworks.sh --sdk "$sdk" --runtimes android
@@ -35,12 +40,13 @@ runtime)
     if [ "$sdk" = simulator ]; then framework="$framework-simulator"; fi
     python3 "$script_root/check_apple_carrier.py" \
         --binary "$framework/KRuntime_Android_6_18_4K.framework/KRuntime_Android_6_18_4K" \
-        --bundle "$bundle" --platform "$platform_id" --output "$OUTPUT_ROOT/runtime-audit.json"
+        --bundle "$bundle" --stock "$stock" --pair "$OUTPUT_ROOT/kernel-pair.json" --platform "$platform_id" --output "$OUTPUT_ROOT/runtime-audit.json"
     tar -czf "$OUTPUT_ROOT/KernelSU-runtime-$sdk.tar.gz" \
         -C .build/kernarium-xcframeworks KRuntime_Android_6_18_4K.xcframework
     ;;
 app)
     bundle=$(cat "$WORK_ROOT/kernel-bundle-path.txt")
+    stock=$(cat "$WORK_ROOT/stock-bundle-path.txt")
     derived="$WORK_ROOT/derived-$sdk"
     arguments=(-project Andarium/Andarium.xcodeproj -scheme Andarium -configuration Debug
         -destination "$destination" -derivedDataPath "$derived" -parallelizeTargets -jobs 3
@@ -57,7 +63,6 @@ app)
         if [ "${KERNELSU_FUNCTIONAL:-0}" = 1 ]; then
             cp "$WORK_ROOT/ksu-fixtures/ksu-probe" Andarium/AndariumTests/ksu-probe.bin
             cp "$WORK_ROOT/ksu-fixtures/ksu-ci-probe.apk" Andarium/AndariumTests/
-            cp "$WORK_ROOT/ksu-fixtures/KernelSU_v3.3.2_32767-release.apk" Andarium/AndariumTests/
         fi
         xcodebuild "${arguments[@]}" build-for-testing
         app="$derived/Build/Products/Debug-iphonesimulator/Andarium.app"
@@ -71,7 +76,7 @@ app)
         app="$derived/Build/Products/Debug-iphoneos/Andarium.app"
     fi
     binary="$app/Frameworks/KRuntime_Android_6_18_4K.framework/KRuntime_Android_6_18_4K"
-    audit=(--binary "$binary" --bundle "$bundle" --platform "$platform_id"
+    audit=(--binary "$binary" --app "$app" --bundle "$bundle" --stock "$stock" --pair "$OUTPUT_ROOT/kernel-pair.json" --platform "$platform_id"
         --output "$OUTPUT_ROOT/app-audit.json")
     if [ "$sdk" = device ]; then
         package="$WORK_ROOT/ipa-package"

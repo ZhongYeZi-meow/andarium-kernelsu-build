@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+"""Validate ordinary-app observations using three independent synthetic boots."""
 import copy
 import json
 from pathlib import Path
@@ -7,62 +8,73 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from apple_evidence import BOOTS, functional, guest, write_functional
 from validate_ksu_functional import validate
 
 
 class FunctionalEvidence(unittest.TestCase):
-    def evidence(self):
-        result = {"status": "passed", "manager_package": "me.weishu.kernelsu", "manager_unmodified": True,
-                  "manager_identification": "passed", "userspace_installation": "passed", "selinux": "Enforcing",
-                  "manager_grant_control": {"screen_text": "Superuser", "reader": "accessibility",
-                                             "profile_label": "KSU CI Probe", "package_name": "org.example.kernelsu.ciprobe",
-                                             "profile_title": "App Profile", "tap_x": 720, "tap_y": 950,
-                                             "screen_width": 1640, "screen_height": 2360},
-                  "manager_revoke_control": {"screen_text": "Superuser", "reader": "accessibility",
-                                              "profile_label": "KSU CI Probe", "package_name": "org.example.kernelsu.ciprobe",
-                                              "profile_title": "App Profile", "tap_x": 720, "tap_y": 950,
-                                              "screen_width": 1640, "screen_height": 2360},
-                  "uapi": {"status": "passed", "uid": 2000, "version": 32765, "uapi": 7, "flags": 32,
-                           "grant_errno": 1, "profile_write_errno": 1}}
-        for key, phase, allowed in (("unprivileged_denial", "before", False), ("root_grant", "allowed", True),
-                                     ("root_revocation", "revoked", False)):
-            result[key] = {"status": "completed", "phase": phase, "root": allowed, "caller_uid": 10234,
-                           "caller_context": "u:r:untrusted_app:s0:c1,c2", "exit_code": 0 if allowed else -1,
-                           "output": "uid=0(root)\nu:r:ksu:s0\nEnforcing" if allowed else "Permission denied"}
-        return result
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.launches = {boot: guest(boot) for boot in BOOTS}
+        self.records = {boot: functional(boot) for boot in BOOTS}
+        for boot, record in self.records.items():
+            write_functional(self.directory / boot, record)
 
-    def check(self, result):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "result.json"
-            path.write_text(json.dumps(result))
-            return validate(path)
+    def check(self):
+        return validate(self.directory, self.launches)
 
-    def test_complete_real_uid_cycle(self):
-        self.assertEqual(self.check(self.evidence())["status"], "passed")
+    def test_complete_same_uid_cycle(self):
+        self.assertEqual(self.check(), self.records)
 
     def test_false_success_and_incomplete_authorization_are_rejected(self):
-        for group, field, value in ((None, "selinux", "Permissive"), (None, "manager_unmodified", False),
-                                    ("uapi", "grant_errno", 0), ("uapi", "uapi", 0),
-                                    ("root_grant", "caller_uid", 0), ("root_grant", "output", "uid=0(root)"),
-                                    ("root_revocation", "root", True), ("root_revocation", "exit_code", 0),
-                                    ("root_revocation", "caller_uid", 10456)):
-            result = copy.deepcopy(self.evidence())
-            (result[group] if group else result)[field] = value
-            with self.subTest(group=group, field=field), self.assertRaises(ValueError):
-                self.check(result)
+        for boot, group, field, value in (
+                ("initial", None, "selinux", "Permissive"), ("initial", None, "manager_unmodified", False),
+                ("initial", "uapi", "grant_errno", 0), ("initial", "uapi", "uapi", 0),
+                ("initial", "root_grant", "caller_uid", 0), ("initial", "root_grant", "output", "uid=0(root)"),
+                ("stock", None, "process_id", 101), ("stock", None, "boot", "initial"),
+                ("stock", None, "guest_marker", "b" * 32), ("stock", "stock_denial", "guest_marker", "b" * 32),
+                ("stock", "stock_denial", "root", True), ("stock", "stock_denial", "caller_uid", 10456),
+                ("stock", "stock_denial", "phase", "revoked"), ("stock", "stock_denial", "exit_code", 0),
+                ("stock", "stock_denial", "output", "I/O timeout"), ("stock", "stock_denial", "exit_code", False),
+                ("restored", "restored_grant", "root", False), ("restored", "restored_grant", "phase", "allowed"),
+                ("restored", "root_revocation", "root", True), ("restored", "root_revocation", "exit_code", 0),
+                ("restored", "root_revocation", "caller_uid", 10456)):
+            with self.subTest(boot=boot, group=group, field=field):
+                record = copy.deepcopy(self.records[boot])
+                (record[group] if group else record)[field] = value
+                write_functional(self.directory / boot, record)
+                with self.assertRaises(ValueError):
+                    self.check()
+                write_functional(self.directory / boot, self.records[boot])
+
+    def test_missing_or_mismatched_raw_probe_is_rejected(self):
+        path = self.directory / "stock/probe-stock.json"
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.check()
+        path.write_text(json.dumps(self.records["restored"]["root_revocation"]))
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_missing_restored_grant_cannot_be_replaced_by_initial_grant(self):
+        restored = self.records["restored"]
+        del restored["restored_grant"]
+        write_functional(self.directory / "restored", restored)
+        with self.assertRaises(ValueError):
+            self.check()
 
     def test_ocr_ui_fallback_requires_in_bounds_taps_on_the_probe_profile(self):
-        result = self.evidence()
-        result["manager_ui_reader"] = "vision_ocr_after_accessibility_tree_unavailable"
-        for key in ("manager_grant_control", "manager_revoke_control"):
-            result[key] = {"screen_text": "Superuser", "reader": "vision_ocr", "profile_label": "KSU CI Probe",
-                           "package_name": "org.example.kernelsu.ciprobe", "profile_title": "App Profile", "screen_width": 1640,
-                           "screen_height": 2360, "tap_x": 1541, "tap_y": 1020}
-        self.assertEqual(self.check(result)["status"], "passed")
+        for boot, key in (("initial", "manager_grant_control"), ("restored", "manager_revoke_control")):
+            self.records[boot][key].update(reader="vision_ocr", tap_x=1541, tap_y=1020)
+            write_functional(self.directory / boot, self.records[boot])
+        self.assertEqual(self.check(), self.records)
         for field, value in (("tap_x", 1640), ("tap_y", 2360), ("profile_label", "Other app"),
                              ("package_name", "org.example.other"), ("screen_text", "Other setting"),
                              ("profile_title", "Settings"), ("reader", "xml")):
-            broken = copy.deepcopy(result)
+            broken = copy.deepcopy(self.records["initial"])
             broken["manager_grant_control"][field] = value
+            write_functional(self.directory / "initial", broken)
             with self.subTest(field=field), self.assertRaises(ValueError):
-                self.check(broken)
+                self.check()

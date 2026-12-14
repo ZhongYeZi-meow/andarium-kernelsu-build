@@ -31,26 +31,39 @@ public final class MainActivity extends Activity {
         text.setText("KSU CI Probe is running");
         setContentView(text);
         String phase = getIntent().getStringExtra("phase");
-        if (phase == null || !phase.matches("before|allowed|revoked")) phase = "before";
+        String marker = getIntent().getStringExtra("marker");
+        if (phase == null || !phase.matches("before|allowed|stock|restored|revoked")
+                || marker == null || !marker.matches("[0-9a-f]{32}")) {
+            text.setText("Missing or invalid test phase or run marker");
+            return;
+        }
         final String selectedPhase = phase;
         new Thread(() -> {
             JSONObject result = new JSONObject();
             try {
                 result.put("phase", selectedPhase);
+                result.put("guest_marker", marker);
                 result.put("caller_uid", Process.myUid());
                 result.put("caller_context", read(new java.io.FileInputStream("/proc/self/attr/current")));
+                java.lang.Process child = null;
                 try {
-                    java.lang.Process child = new ProcessBuilder("/system/bin/su", "-c",
+                    child = new ProcessBuilder("/system/bin/su", "-c",
                         "id; id -Z; getenforce").redirectErrorStream(true).start();
+                } catch (java.io.IOException error) {
+                    // A missing or inaccessible su is expected on a stock boot.
+                    // Other launch failures and all read failures invalidate the run.
+                    String message = error.toString();
+                    if (!message.contains("error=2,") && !message.contains("error=13,")) throw error;
+                    result.put("exit_code", -1);
+                    result.put("output", message);
+                }
+                if (child != null) {
                     if (!child.waitFor(45, TimeUnit.SECONDS)) {
                         child.destroyForcibly();
                         throw new IllegalStateException("su timed out");
                     }
                     result.put("exit_code", child.exitValue());
                     result.put("output", read(child.getInputStream()));
-                } catch (java.io.IOException error) {
-                    result.put("exit_code", -1);
-                    result.put("output", error.toString());
                 }
                 String output = result.getString("output");
                 result.put("root", result.getInt("exit_code") == 0 && output.contains("uid=0(root)"));

@@ -1,0 +1,13 @@
+diff --git a/android/lineage-24/overlay/lineage_andarium.mk b/android/lineage-24/overlay/lineage_andarium.mk
+--- a/android/lineage-24/overlay/lineage_andarium.mk
++++ b/android/lineage-24/overlay/lineage_andarium.mk
+@@ -106,6 +106,9 @@
+ # and Cuttlefish's. The directory with the default wallpaper, which LineageOS also ships, is therefore
+ # listed here and no other. The target-files verifier reads the built framework overlay for the result.
+ PRODUCT_PACKAGE_OVERLAYS += device/kernarium/andarium/overlay-priority
++
++# Set the default for new guests before inheriting the full locale list.
++PRODUCT_LOCALES += zh_CN
+ 
+ $(call inherit-product, device/google/cuttlefish/vsoc_arm64_pgagnostic/phone/aosp_cf.mk)
+ $(call inherit-product, hardware/interfaces/audio/aidl/default/audio_effects.mk)
