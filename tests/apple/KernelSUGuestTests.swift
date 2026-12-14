@@ -63,7 +63,7 @@ struct KernelSUGuestTests {
             try #require(driver.processKernelSU == enabled)
             try #require(model.rootOn == enabled)
             try #require(driver.rootRelease == RootRelease.manager)
-            let deadline = ContinuousClock.now + .seconds(150)
+            let deadline = ContinuousClock.now + RootAppStep.limit + .seconds(30)
             while enabled && model.guest?.root.appVersionCode != RootRelease.manager.versionCode && model.alert == nil {
                 try #require(ContinuousClock.now < deadline, "Timed out waiting for the bundled Manager installation")
                 try await Task.sleep(for: .milliseconds(500))

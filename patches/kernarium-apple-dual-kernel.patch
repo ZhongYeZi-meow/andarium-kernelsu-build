@@ -1644,10 +1644,10 @@ index efb14cda4a6db04129c98c27576344eb2f7718ba..47e846ec88efee382f7ceb280ba1bd4b
 -    }
  }
 diff --git a/Andarium/AndariumCore/Sources/AndariumCore/RootAppStep.swift b/Andarium/AndariumCore/Sources/AndariumCore/RootAppStep.swift
-index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..f8ab31f30b4ce72e668883874a215f2092291eb0 100644
+index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..34e079de201c7f54dcca444edd9411c614504c4a 100644
 --- a/Andarium/AndariumCore/Sources/AndariumCore/RootAppStep.swift
 +++ b/Andarium/AndariumCore/Sources/AndariumCore/RootAppStep.swift
-@@ -2,10 +2,10 @@
+@@ -2,16 +2,17 @@
  
  import Foundation
  
@@ -1661,7 +1661,16 @@ index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..f8ab31f30b4ce72e668883874a215f20
  /// past it, or on a failure, the boot goes on with root on and no app, and
  /// Home says so. An app that was put in and did not open is not a failure: the
  /// state records it. A cancelled caller is released at once.
-@@ -22,7 +22,7 @@ public enum RootAppStep {
+ public enum RootAppStep {
+-    /// The hard bound on the check and the install together.
+-    public static let limit = Duration.seconds(45)
++    /// A cold first boot can still be committing the APK after 45 seconds,
++    /// especially without JIT. Keep a single deadline for probe, install and open.
++    public static let limit = Duration.seconds(180)
+     /// The bound on the short command that checks for the app.
+     static let commandLimit = Duration.seconds(10)
+ 
+@@ -22,7 +23,7 @@ public enum RootAppStep {
          /// Nothing was installed: the app is there.
          case appPresent
          /// The guest said the app is absent and `RootInstallRule` kept it out
@@ -1670,7 +1679,7 @@ index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..f8ab31f30b4ce72e668883874a215f20
          /// installed, and Home offers to put it back (`RootState.appAbsentKept`).
          case absentKept
          /// The app was put in; the state records it.
-@@ -68,14 +68,14 @@ public enum RootAppStep {
+@@ -68,14 +69,17 @@ public enum RootAppStep {
          installing: @escaping @Sendable () async -> Void,
          install: @escaping @Sendable () async throws -> Void,
          limit: Duration = RootAppStep.limit,
@@ -1682,13 +1691,49 @@ index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..f8ab31f30b4ce72e668883874a215f20
      ) async -> Outcome {
          let attempt = Attempt(state)
          let deadline = clocking.now().advanced(by: limit)
++        #if DEBUG
++        let started = ContinuousClock.now
++        #endif
          let outcome = await bounded(until: deadline, clocking) { () -> Outcome in
 -            let presence = await MagiskApp.presence(shell: shell, limit: commandLimit)
 +            let presence = await KernelSUManager.presence(shell: shell, limit: commandLimit)
              if Task.isCancelled { return .failed(state) }
              let action = RootInstallRule.decide(
                  presence: presence, carriedVersionCode: release.versionCode, state: state)
-@@ -108,7 +108,7 @@ public enum RootAppStep {
+@@ -91,16 +95,31 @@ public enum RootAppStep {
+             tried.appInstall = .init(reason: reason, installed: false)
+             attempt.set(tried)
+             await installing()
++            #if DEBUG
++            print("Manager installation started")
++            #endif
+             do {
+                 try await install()
+             } catch {
++                #if DEBUG
++                print("Manager installation ended after \(started.duration(to: .now)): \(type(of: error))")
++                #endif
+                 return .failed(tried)
+             }
++            #if DEBUG
++            print("Manager installation confirmed after \(started.duration(to: .now))")
++            #endif
+             var done = RootInstallRule.recorded(state, versionCode: release.versionCode)
+             done.appInstall = .init(reason: reason, installed: true)
+             return .installed(done)
+         }
+-        guard let outcome else { return .failed(attempt.state) }
++        guard let outcome else {
++            #if DEBUG
++            let reason = Task.isCancelled ? "cancelled" : "deadline reached"
++            print("Manager check/install \(reason) after \(started.duration(to: .now))")
++            #endif
++            return .failed(attempt.state)
++        }
+         // Opening the app is inside the same bound, up to the same deadline.
+         // It says nothing of the install it follows but whether the app was
+         // seen on the screen: an app that did not open is recorded, not failed.
+@@ -108,9 +127,12 @@ public enum RootAppStep {
          var opened = false
          if clocking.now() < deadline {
              opened = await bounded(until: deadline, clocking) {
@@ -1696,7 +1741,12 @@ index 9e6e26fa372d4518d3a7de47cd3014f78d21a14b..f8ab31f30b4ce72e668883874a215f20
 +                await KernelSUManagerOpening.run(shell: shell, policy: opening, sleep: sleep)
              } ?? false
          }
++        #if DEBUG
++        print("Manager foreground confirmed=\(opened) after \(started.duration(to: .now))")
++        #endif
          learned.appInstall?.opened = opened
+         return .installed(learned)
+     }
 diff --git a/Andarium/AndariumCore/Sources/AndariumCore/RootFallbackRule.swift b/Andarium/AndariumCore/Sources/AndariumCore/RootFallbackRule.swift
 index 91085f9ccd60afa9f5f97470a11bb62feb8a246c..9f67eb86d5c4ee1e4ee6cd960ec161c831ecd28c 100644
 --- a/Andarium/AndariumCore/Sources/AndariumCore/RootFallbackRule.swift
@@ -2729,7 +2779,7 @@ index 0c6a360636f8e76622c3c0fc1c9b08908bc0811d..00000000000000000000000000000000
 -    }
 -}
 diff --git a/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift b/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift
-index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691bc81519a 100644
+index 26dadb6db536d5d6a38e1372a4914384764a3fea..5d8a288853105b00a939cffaac2fd4aad2dcee2d 100644
 --- a/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift
 +++ b/Andarium/AndariumCore/Tests/AndariumCoreTests/RootAppStepTests.swift
 @@ -5,11 +5,11 @@ import Testing
@@ -2737,8 +2787,9 @@ index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691
  @testable import AndariumCore
  
 -/// The boot screen's Magisk app step: what it asks the guest, when it
+-/// installs, and the 45 second bound on the check and the install together.
 +/// The boot screen's KernelSU Manager step: what it asks the guest, when it
- /// installs, and the 45 second bound on the check and the install together.
++/// installs, and the shared deadline for checking, installing and opening it.
  @Suite(.aheadOfTheBurst)
  struct RootAppStepTests {
 -    private let release = RootRelease(versionName: "v31.1", versionCode: 31_100, apkPath: "root/Magisk-v31.1.apk")
@@ -2985,7 +3036,7 @@ index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691
              default:
                  if command.hasPrefix("am start") {
                      await entered.bump()
-@@ -319,7 +319,7 @@ struct RootAppStepTests {
+@@ -319,11 +319,11 @@ struct RootAppStepTests {
          // Every read of the time costs a second, as a timer that starts late would find it.
          let clock = ScriptedClock(tick: .seconds(1))
          let outcome = await RootAppStep.run(
@@ -2994,7 +3045,18 @@ index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691
              clocking: clock.clocking)
          guard case .installed(let state) = outcome else { Issue.record("\(outcome)"); return }
          #expect(state.appInstall?.opened == true)
-@@ -336,8 +336,8 @@ struct RootAppStepTests {
+-        let deadline = clock.instant(at: .seconds(45))
++        let deadline = clock.instant(at: RootAppStep.limit)
+         // Both timer tasks register their wait when they first run, which may be after the step returned.
+         let asked = await clock.requested(atLeast: 2)
+         #expect(asked.count == 2, "one timer for the check and the install, one for the opening")
+@@ -331,13 +331,13 @@ struct RootAppStepTests {
+     }
+ 
+     @Test func aSilentGuestIsReleasedWhenTheClockReachesTheDeadlineAndNotBefore() async {
+-        // The install takes 40 of the 45 seconds; the guest then never answers the start.
++        // Leave only five seconds to open the app. The guest never answers the start.
+         let clock = ScriptedClock()
          let entered = RootCounter()
          let hungStart = RootScriptedShell { command in
              switch command {
@@ -3005,6 +3067,32 @@ index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691
              default:
                  if command.hasPrefix("am start") {
                      await entered.bump()
+@@ -353,21 +353,21 @@ struct RootAppStepTests {
+         let task = Task { () -> RootAppStep.Outcome in
+             let outcome = await RootAppStep.run(
+                 shell: hungStart, release: release, state: state, installing: {},
+-                install: { clock.advance(to: .seconds(40)) }, clocking: clocking)
++                install: { clock.advance(to: RootAppStep.limit - .seconds(5)) }, clocking: clocking)
+             await finished.bump()
+             return outcome
+         }
+         guard await Self.waitForEntry(entered) else {
+             Issue.record("the hung start was never entered")
+-            clock.advance(to: .seconds(45))
++            clock.advance(to: RootAppStep.limit)
+             _ = await task.value
+             return
+         }
+-        clock.advance(to: .seconds(44))
++        clock.advance(to: RootAppStep.limit - .seconds(1))
+         try? await Task.sleep(for: .milliseconds(150))
+         let early = await finished.value
+         #expect(early == 0, "the step ended before its deadline")
+-        clock.advance(to: .seconds(45))
++        clock.advance(to: RootAppStep.limit)
+         let outcome = await task.value
+         guard case .installed(let learned) = outcome else { Issue.record("\(outcome)"); return }
+         #expect(learned.appInstall?.opened == false)
 @@ -375,8 +375,8 @@ struct RootAppStepTests {
  
      @Test func theWaitsOfTheOpeningAreInsideTheBoundToo() async {
@@ -3025,7 +3113,25 @@ index 26dadb6db536d5d6a38e1372a4914384764a3fea..b5f570ba5b562279082092a727e13691
          let outcome = await RootAppStep.run(
              shell: guest, release: release, state: rooted, installing: {},
              install: { try? await Task.sleep(for: .milliseconds(300)) }, limit: .milliseconds(100))
-@@ -464,7 +464,7 @@ struct RootAppStepTests {
+@@ -443,8 +443,15 @@ struct RootAppStepTests {
+         #expect(done == 0)
+     }
+ 
+-    @Test func theBoundIsFortyFiveSeconds() {
+-        #expect(RootAppStep.limit == .seconds(45))
++    @Test func aSlowFirstInstallStillGetsItsReceiptAndOpensTheManager() async {
++        let clock = ScriptedClock()
++        let outcome = await RootAppStep.run(
++            shell: shell(""), release: release, state: rooted, installing: {},
++            install: { clock.advance(to: .seconds(75)) }, sleep: noWait, clocking: clock.clocking)
++        guard case .installed(let state) = outcome else { Issue.record("\(outcome)"); return }
++        #expect(state.appVersionCode == release.versionCode)
++        #expect(state.appInstall == .init(reason: .absent, installed: true, opened: true))
++        #expect(RootAppStep.limit == .seconds(180))
+     }
+ 
+     @Test func theSuiteRunsAheadOfTheRestOfThePackage() async {
+@@ -464,7 +471,7 @@ struct RootAppStepTests {
  
      @Test func theBootScreenHasAFifthStepOnlyForTheInstall() {
          #expect(BootSteps.count == 4 && BootSteps.countWithRootApp == 5)
