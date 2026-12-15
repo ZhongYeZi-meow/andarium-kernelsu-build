@@ -2,10 +2,10 @@
   "schema": 1,
   "kernarium": {
     "repository": "https://github.com/imxieyi/Kernarium.git",
-    "commit": "bed988d66df0b767f0b508db6bada10fbda86707"
+    "commit": "7c5d3382c3bdda81eb94c5da0f95de3b5493b41e"
   },
   "kernelsu": {
     "repository": "https://github.com/tiann/KernelSU.git",
-    "commit": "419f6772d3a9f6c592f7135ebb19e477b6ff904b"
+    "commit": "861089b5a268567ea4fe5a611d2e258361e8d84e"
   }
 }

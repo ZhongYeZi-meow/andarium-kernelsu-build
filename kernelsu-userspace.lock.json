@@ -3,7 +3,7 @@
   "repository": "tiann/KernelSU",
   "tag": "v3.3.2",
   "commit": "fdd2012b811825045f757d6dc502707558f140f7",
-  "compatible_kernel_commit": "419f6772d3a9f6c592f7135ebb19e477b6ff904b",
+  "compatible_kernel_commit": "861089b5a268567ea4fe5a611d2e258361e8d84e",
   "source_trees": {
     "kernel": "cca58bc3a50653fd8ceef9355302ef135d21e472",
     "uapi": "8a459957688d19ee2d85ecd3d0b49ecf4373af2b",
@@ -19,5 +19,10 @@
       "name": "ksud-aarch64-linux-android",
       "sha256": "6f8bea8ebd31517fa78b0f49855d2eec1505d4bc9891fc1e565d760a3d12833c"
     }
-  ]
+  ],
+  "kernel_pin_trees": {
+    "kernel": "3cd913b5af51b8aa2b36076ee88a70ff2a4f2d07",
+    "uapi": "8a459957688d19ee2d85ecd3d0b49ecf4373af2b",
+    "userspace/ksud": "c387d90919dfe4f7f7d6c5f8ad17b953f1ff679f"
+  }
 }

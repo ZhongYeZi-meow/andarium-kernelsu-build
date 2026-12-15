@@ -20,8 +20,12 @@ def prepare(output, source):
     subprocess.run(["git", "-C", str(source), "fetch", "--depth=1", "https://github.com/tiann/KernelSU.git",
                     pin, lock["commit"]], check=True, timeout=300)
     subprocess.run(["git", "-C", str(source), "checkout", "--detach", pin], check=True, timeout=60)
-    for path, expected in lock["source_trees"].items():
-        for revision in (pin, lock["commit"]):
+    # The published APK carries release userspace. Track both exact trees,
+    # and require the same UAPI even across reviewed build-script changes.
+    for revision, trees in ((pin, lock["kernel_pin_trees"]), (lock["commit"], lock["source_trees"])):
+        if set(trees) != {"kernel", "uapi", "userspace/ksud"} or trees["uapi"] != lock["source_trees"]["uapi"]:
+            raise ValueError("incompatible source tree inventory or UAPI")
+        for path, expected in trees.items():
             actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", revision + ":" + path], timeout=60).decode().strip()
             if actual != expected:
                 raise ValueError(f"userspace compatibility tree differs: {path}")

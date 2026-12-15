@@ -1,22 +1,8 @@
-diff --git a/kernel/common/README.md b/kernel/common/README.md
-index 1496e3d..ec6734f 100644
---- a/kernel/common/README.md
-+++ b/kernel/common/README.md
-@@ -19,7 +19,8 @@ contracts every product shares:
-   line's ordered series;
- - `tooling/config-fragments.sh`: the configuration composition both kernel
-   builds source; after `olddefconfig` it requires every requested symbol to hold
--  the value its last fragment asked for;
-+  the value its last fragment asked for, including module-valued tristates.
-+  Module support in the composer does not change either product's release policy;
- - `tooling/verify-console-input.py` and `tooling/console_input_probe.cpp`: the
-   console PTY assertion, run by the standalone kernel build with explicit
-   source and build paths (Apple product configuration consumes only bundles);
 diff --git a/kernel/common/tooling/config-fragments.sh b/kernel/common/tooling/config-fragments.sh
-index 35fbdf7..c71f7ed 100644
+index edce912107b32c528558a1868c6e957930f60875..012639609bc984aeea8a8019c5cb68c062ecf13d 100644
 --- a/kernel/common/tooling/config-fragments.sh
 +++ b/kernel/common/tooling/config-fragments.sh
-@@ -36,12 +36,14 @@ uml_kernel_config_compose()
+@@ -35,11 +35,13 @@ uml_kernel_config_compose() {
  }
  
  # Apply $uml_config_fragment to $uml_config_file. A line enables a symbol,
@@ -26,15 +12,14 @@ index 35fbdf7..c71f7ed 100644
 +# selects a module, sets a decimal or string value, or disables a symbol;
 +# nothing else is accepted. --keep-case keeps scripts/config from upper-casing
 +# symbols such as FONT_8x16.
- uml_kernel_config_apply()
- {
+ uml_kernel_config_apply() {
 +	uml_config_cr=$(printf '\r')
  	while IFS= read -r uml_config_line; do
 +		uml_config_line=${uml_config_line%"$uml_config_cr"}
  		uml_config_symbol=${uml_config_line%%=*}
  		uml_config_symbol=${uml_config_symbol#CONFIG_}
  		uml_config_value=${uml_config_line#*=}
-@@ -49,6 +51,9 @@ uml_kernel_config_apply()
+@@ -47,6 +49,9 @@ uml_kernel_config_apply() {
  		CONFIG_*=y)
  			set -- -e "$uml_config_symbol"
  			;;
@@ -44,7 +29,7 @@ index 35fbdf7..c71f7ed 100644
  		CONFIG_*=\"*\")
  			uml_config_value=${uml_config_value#\"}
  			uml_config_value=${uml_config_value%\"}
-@@ -107,6 +112,7 @@ uml_kernel_config_verify()
+@@ -104,6 +109,7 @@ uml_kernel_config_verify() {
  	}
  	BEGIN {
  		while ((getline line < config) > 0) {
@@ -52,7 +37,7 @@ index 35fbdf7..c71f7ed 100644
  			if (match(line, /^CONFIG_[A-Za-z0-9_]+=/)) {
  				split(line, parts, "=")
  				built[parts[1]] = substr(line, index(line, "=") + 1)
-@@ -118,6 +124,7 @@ uml_kernel_config_verify()
+@@ -115,6 +121,7 @@ uml_kernel_config_verify() {
  		}
  		close(config)
  	}
@@ -61,12 +46,12 @@ index 35fbdf7..c71f7ed 100644
  	/^$/ { next }
  	{
 diff --git a/kernel/mainline-6.18/README.md b/kernel/mainline-6.18/README.md
-index 389f745..faf8977 100644
+index fa84bba75437dd67b4d2e55c5d3823526c1319a4..96cb5e7214f104263608cc60b59b6363e6dba155 100644
 --- a/kernel/mainline-6.18/README.md
 +++ b/kernel/mainline-6.18/README.md
-@@ -105,6 +105,33 @@ for a lock-checking probe. Publish such a kernel only to a scratch output root
- and select it through `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; it is never an
- accepted artifact.
+@@ -82,6 +82,33 @@ slices.
+ scratch lock-checking builds selected via
+ `UML_MAINLINE_618_KERNEL_ARTIFACT_DIR`; never accept a lockdep build.
  
 +`build/build-kernel.sh --product android --module-probe` builds an experimental
 +arm64 Android kernel and the external [module execution probe](modules/probe/README.md).
@@ -99,10 +84,10 @@ index 389f745..faf8977 100644
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index 3092a40..ca17699 100755
+index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33f2f3e866 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
-@@ -25,7 +25,9 @@ usage()
+@@ -23,7 +23,9 @@ usage() {
  	cat <<'EOF'
  Usage: kernel/mainline-6.18/build/build-kernel.sh \
         --build PATH [--slice arm64|x86_64] [--jobs N]
@@ -113,7 +98,7 @@ index 3092a40..ca17699 100755
  
  The compiler, linker, make program, cross prefix, and tool overrides are
  configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
-@@ -51,6 +53,26 @@ The source is always read from the required, Git-ignored
+@@ -49,6 +51,26 @@ The source is always read from the required, Git-ignored
  kernel/mainline-6.18/source-location.conf. --lockdep also applies
  config/lockdep.fragment last, for a lock-checking probe kernel, which is never
  an accepted artifact.
@@ -140,7 +125,7 @@ index 3092a40..ca17699 100755
  EOF
  }
  
-@@ -58,6 +80,11 @@ BUILD_DIR=''
+@@ -56,6 +78,11 @@ BUILD_DIR=''
  SLICE=arm64
  PRODUCT=linux
  LOCKDEP=0
@@ -152,7 +137,7 @@ index 3092a40..ca17699 100755
  while [ "$#" -gt 0 ]; do
  	case "$1" in
  	--slice)
-@@ -84,6 +111,28 @@ while [ "$#" -gt 0 ]; do
+@@ -82,6 +109,28 @@ while [ "$#" -gt 0 ]; do
  		LOCKDEP=1
  		shift
  		;;
@@ -178,10 +163,10 @@ index 3092a40..ca17699 100755
 +		EXTERNAL_SYMBOL=$2
 +		shift 2
 +		;;
- 	-h|--help)
+ 	-h | --help)
  		usage
  		exit 0
-@@ -107,6 +156,30 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+@@ -105,6 +154,30 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
  	usage >&2
  	exit 2
  }
@@ -212,7 +197,7 @@ index 3092a40..ca17699 100755
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -272,20 +345,53 @@ fi
+@@ -269,20 +342,53 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
@@ -267,7 +252,7 @@ index 3092a40..ca17699 100755
  run_make -j"$UML_KERNEL_JOBS"
  [ -f "$BUILD_DIR/vmlinux" ] ||
  	fail "Kbuild completed without producing $BUILD_DIR/vmlinux"
-@@ -296,4 +402,27 @@ if [ "$(uname -s)" = Darwin ]; then
+@@ -293,4 +399,27 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -297,7 +282,7 @@ index 3092a40..ca17699 100755
  printf '%s\n' "built $PRODUCT $UML_KERNEL_SLICE 4k Darwin UML kernel: $BUILD_DIR/vmlinux"
 diff --git a/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
 new file mode 100644
-index 0000000..5b0873c
+index 0000000000000000000000000000000000000000..5b0873cb058cfc751aa7657d10742577334afbb5
 --- /dev/null
 +++ b/kernel/mainline-6.18/config/kernelsu-builtin-probe.fragment
 @@ -0,0 +1,8 @@
@@ -311,7 +296,7 @@ index 0000000..5b0873c
 +CONFIG_FTRACE_SYSCALLS=y
 diff --git a/kernel/mainline-6.18/config/kprobe-probe.fragment b/kernel/mainline-6.18/config/kprobe-probe.fragment
 new file mode 100644
-index 0000000..2bb1471
+index 0000000000000000000000000000000000000000..2bb14714039a46fad7fdae2b3e076b3b963481e8
 --- /dev/null
 +++ b/kernel/mainline-6.18/config/kprobe-probe.fragment
 @@ -0,0 +1,11 @@
@@ -328,7 +313,7 @@ index 0000000..2bb1471
 +# CONFIG_KRETPROBE_ON_RETHOOK is not set
 diff --git a/kernel/mainline-6.18/config/module-probe.fragment b/kernel/mainline-6.18/config/module-probe.fragment
 new file mode 100644
-index 0000000..7a0fdfb
+index 0000000000000000000000000000000000000000..7a0fdfb1e1b538f489fdfa206375a7147b89a975
 --- /dev/null
 +++ b/kernel/mainline-6.18/config/module-probe.fragment
 @@ -0,0 +1,14 @@
@@ -348,7 +333,7 @@ index 0000000..7a0fdfb
 +CONFIG_HW_RANDOM=y
 diff --git a/kernel/mainline-6.18/modules/probe/Kbuild b/kernel/mainline-6.18/modules/probe/Kbuild
 new file mode 100644
-index 0000000..1f3a902
+index 0000000000000000000000000000000000000000..1f3a902936d39c4762251cd4883f02a24359be2f
 --- /dev/null
 +++ b/kernel/mainline-6.18/modules/probe/Kbuild
 @@ -0,0 +1,2 @@
@@ -356,7 +341,7 @@ index 0000000..1f3a902
 +obj-m += kernarium_module_probe.o
 diff --git a/kernel/mainline-6.18/modules/probe/README.md b/kernel/mainline-6.18/modules/probe/README.md
 new file mode 100644
-index 0000000..b8ba752
+index 0000000000000000000000000000000000000000..b8ba752308771e424d46d5fdc8807287cbc937ce
 --- /dev/null
 +++ b/kernel/mainline-6.18/modules/probe/README.md
 @@ -0,0 +1,14 @@
@@ -376,7 +361,7 @@ index 0000000..b8ba752
 +in-tree `=m` setting; only this external module qualifies the loader.
 diff --git a/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
 new file mode 100644
-index 0000000..66d813e
+index 0000000000000000000000000000000000000000..66d813e4d7724939a6834e4d935ce384850b0f8f
 --- /dev/null
 +++ b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
 @@ -0,0 +1,39 @@
@@ -420,7 +405,7 @@ index 0000000..66d813e
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("Darwin UML module execution probe; not KernelSU");
 diff --git a/tests/tooling/kernel/test_config_fragments.sh b/tests/tooling/kernel/test_config_fragments.sh
-index 5210b6f..a4d6f59 100755
+index e0729c689a72f1735f128bedade670e0f41abf39..d04a8bcbd11776707479f4a5827ae130cfcd2ffa 100755
 --- a/tests/tooling/kernel/test_config_fragments.sh
 +++ b/tests/tooling/kernel/test_config_fragments.sh
 @@ -47,6 +47,7 @@ cat >"$TEST_ROOT/overlay.fragment" <<'EOF'
@@ -495,9 +480,9 @@ index 5210b6f..a4d6f59 100755
 +uml_kernel_config_verify "$TEST_ROOT/crlf.config" "$TEST_ROOT/crlf.fragment" ||
 +	fail "CRLF config and fragment were not verified"
  
- check_mismatch()
- {
-@@ -158,6 +183,12 @@ check_mismatch()
+ check_mismatch() {
+ 	request=$1
+@@ -157,6 +182,12 @@ check_mismatch() {
  }
  check_mismatch 'CONFIG_DROPPED=y' \
  	"CONFIG_DROPPED: $TEST_ROOT/mismatch.fragment requested y, resolved absent"
@@ -510,7 +495,7 @@ index 5210b6f..a4d6f59 100755
  check_mismatch '# CONFIG_SELECTED is not set' \
  	"CONFIG_SELECTED: $TEST_ROOT/mismatch.fragment requested n, resolved y"
  check_mismatch 'CONFIG_NR=32' \
-@@ -235,4 +266,56 @@ list_problems=$(awk '
+@@ -234,4 +265,56 @@ list_problems=$(awk '
  	fail "the Android symbol lists contradict the fragments"
  }
  
