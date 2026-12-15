@@ -16,9 +16,20 @@ finish() {
   echo "stage=$stage exit=$rc" | tee -a "$out/result.txt"
   if [[ -n "$device" ]]; then
     xcrun simctl io "$device" screenshot "$out/host.png"
-    xcrun simctl spawn "$device" log show --last 2m --style compact \
+    xcrun simctl spawn "$device" log show --last 5m --style compact \
       --predicate 'process == "LiveContainer" OR eventMessage CONTAINS[c] "com.kdt.livecontainer"' \
       > "$out/host.log" 2>&1
+    for dir in "$HOME/Library/Logs/DiagnosticReports" \
+       "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Logs/CrashReporter"; do
+      for report in "$dir"/LiveContainer*.ips "$dir"/LiveContainer*.crash; do
+        if [[ -f "$report" && "$report" -nt "$out/launch.time" ]]; then
+          cp "$report" "$out/"
+        fi
+      done
+    done
+    if [[ "$rc" != 0 && -s "$out/host.stderr" ]]; then
+      tail -n 35 "$out/host.stderr"
+    fi
     xcrun simctl shutdown "$device"
     xcrun simctl delete "$device"
   fi
@@ -40,13 +51,15 @@ stage=host-build
 xcodebuild -project LiveContainer.xcodeproj -scheme LiveContainer \
   -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$derived" \
-  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$out/build.log" | \
+  ARCHS=arm64 build 2>&1 | tee "$out/build.log" | \
   grep -E 'error:|BUILD (SUCCEEDED|FAILED)|undefined symbol|^ld:|^clang:|^Resolve Package'
 
 app="$derived/Build/Products/Release-iphonesimulator/LiveContainer.app"
 bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
 test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphonesimulator
 echo "bundle=$bundle" | tee -a "$out/result.txt"
+codesign -dvv "$app" 2> "$out/host-signing.txt"
+codesign -d --entitlements - "$app" > "$out/host-entitlements.plist"
 stage=simulator-boot
 runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
 model=$(xcrun simctl list devices available -j | python3 -c '
@@ -63,12 +76,15 @@ xcrun simctl bootstatus "$device" -b
 stage=host-install
 xcrun simctl install "$device" "$app"
 stage=host-launch
-launch=$(xcrun simctl launch "$device" "$bundle")
+touch "$out/launch.time" "$out/host.stdout" "$out/host.stderr"
+launch=$(xcrun simctl launch --stdout="$out/host.stdout" --stderr="$out/host.stderr" "$device" "$bundle")
 echo "$launch" | tee -a "$out/result.txt"
 pid=${launch##* }
 [[ "$pid" =~ ^[1-9][0-9]*$ ]]
 stage=host-liveness
 sleep 15
-xcrun simctl spawn "$device" launchctl list | awk -v pid="$pid" -v bundle="$bundle" \
-  '$1 == pid && index($0, bundle) { print; found=1 } END { exit !found }' | tee -a "$out/result.txt"
+xcrun simctl spawn "$device" launchctl list | grep -Fi "$bundle" > "$out/host-services.txt"
+awk -v pid="$pid" -v bundle="$bundle" \
+  '$1 == pid && index($0, bundle) { print; found=1 } END { exit !found }' \
+  "$out/host-services.txt" | tee -a "$out/result.txt"
 stage=host-alive
