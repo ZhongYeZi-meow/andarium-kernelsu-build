@@ -1,10 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-name: Apple parser toolchain diagnostics
-on: workflow_dispatch
+name: Apple diagnostics
+run-name: Apple diagnostics / ${{ inputs.probe || 'headers' }}
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Diagnostic to run on the hosted Mac
+        type: choice
+        options: [headers, livecontainer]
+        default: headers
 permissions:
   contents: read
 jobs:
   headers:
+    if: inputs.probe != 'livecontainer'
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -21,5 +30,33 @@ jobs:
         if: always()
         with:
           name: apple-header-diagnostics-${{ github.run_id }}
+          path: diagnostics/
+          retention-days: 7
+
+  livecontainer:
+    if: inputs.probe == 'livecontainer'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      LC_REVISION: 5c4900e1f20d802c043646f55c93c66dcd131db0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned LiveContainer and its submodule
+        uses: actions/checkout@v4
+        with:
+          repository: LiveContainer/LiveContainer
+          ref: ${{ env.LC_REVISION }}
+          submodules: recursive
+          persist-credentials: false
+          path: .work/livecontainer
+      - name: Build and launch LiveContainer on the iOS Simulator
+        run: bash scripts/probe_livecontainer.sh .work/livecontainer diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: livecontainer-simulator-${{ github.run_id }}-${{ github.run_attempt }}
           path: diagnostics/
           retention-days: 7
