@@ -68,32 +68,16 @@ def prepare(entry):
     entry.write_text(source + "\n" + helper.read_text().replace("__COMPARISON_RUN__", run_id()))
 
 
-def prepare_host(src):
-    """Feed fixed requests into the pinned host and sign its Simulator guest."""
-    check_build()
-    expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / ".work/livecontainer"
-    entry = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
-    app_info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
-    if src.resolve() != expected or entry.resolve() != expected / entry.relative_to(src):
-        raise ValueError("expected the disposable LiveContainer checkout")
-    if hashlib.sha256(entry.read_bytes()).hexdigest() != TAB_VIEW_SHA256:
-        raise ValueError("unexpected LiveContainer tab view")
-    if hashlib.sha256(app_info.read_bytes()).hexdigest() != APP_INFO_SHA256:
-        raise ValueError("unexpected LiveContainer app info source")
+def patch_host_sources(tab_source, app_source, helper, comparison_id):
     anchor = "        .onOpenURL { url in"
-    source = entry.read_text(encoding="utf-8")
-    if source.count(anchor) != 1:
+    if tab_source.count(anchor) != 1:
         raise ValueError("unexpected LiveContainer URL handler")
-    helper = Path(__file__).resolve().parents[1] / "tests/apple/LiveContainerHostComparison.swift"
     task = """        #if targetEnvironment(simulator)
         .task { await compareSimulatorLaunch() }
         #endif
 """
-    entry.write_text(source.replace(anchor, task + anchor) + "\n" +
-                     helper.read_text(encoding="utf-8").replace("__COMPARISON_RUN__", run_id()), encoding="utf-8")
     import_anchor = '#import "../../LiveContainer/LCSharedUtils.h"'
     patch_anchor = "    if (!LCSharedUtils.certificatePassword || self.is32bit || self.dontSign) {"
-    app_source = app_info.read_text(encoding="utf-8")
     if app_source.count(import_anchor) != 1 or app_source.count(patch_anchor) != 1:
         raise ValueError("unexpected LiveContainer signing context")
     app_source = app_source.replace(import_anchor, import_anchor + '\n#import "../codesign/CodeSigner.h"')
@@ -113,7 +97,31 @@ def prepare_host(src):
     }
 #endif
 '''
-    app_info.write_text(app_source.replace(patch_anchor, ad_hoc + patch_anchor), encoding="utf-8")
+    return (tab_source.replace(anchor, task + anchor) + "\n" +
+            helper.replace("__COMPARISON_RUN__", comparison_id),
+            app_source.replace(import_anchor, import_anchor + '\n#import "../codesign/CodeSigner.h"')
+            .replace(patch_anchor, ad_hoc + patch_anchor))
+
+
+def prepare_host(src):
+    """Feed fixed requests into the pinned host and sign its Simulator guest."""
+    check_build()
+    expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / ".work/livecontainer"
+    entry = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+    app_info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
+    if src.resolve() != expected or entry.resolve() != expected / entry.relative_to(src):
+        raise ValueError("expected the disposable LiveContainer checkout")
+    if hashlib.sha256(entry.read_bytes()).hexdigest() != TAB_VIEW_SHA256:
+        raise ValueError("unexpected LiveContainer tab view")
+    if hashlib.sha256(app_info.read_bytes()).hexdigest() != APP_INFO_SHA256:
+        raise ValueError("unexpected LiveContainer app info source")
+    helper = Path(__file__).resolve().parents[1] / "tests/apple/LiveContainerHostComparison.swift"
+    tab_source, app_source = patch_host_sources(
+        entry.read_text(encoding="utf-8"), app_info.read_text(encoding="utf-8"),
+        helper.read_text(encoding="utf-8"), run_id(),
+    )
+    entry.write_text(tab_source, encoding="utf-8")
+    app_info.write_text(app_source, encoding="utf-8")
     print("LiveContainer Simulator signing patch", hashlib.sha256(app_info.read_bytes()).hexdigest())
     print("LiveContainer comparison UI driver", run_id(), hashlib.sha256(entry.read_bytes()).hexdigest())
 
