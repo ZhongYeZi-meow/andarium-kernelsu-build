@@ -78,7 +78,11 @@ def assets(work: Path, output: Path):
         with tarfile.open(path) as archive:
             archive.extractall(destination, filter="data")
     kernarium = work / "kernarium"
-    release = destination / "lineage24-mainline6.18-4k-20261201-los24-r33"
+    release_name, = [item["name"].removesuffix(".tar.gz") for item in pins["assets"]
+                     if not item["name"].endswith("-aot.tar.gz")]
+    if {a["name"] for a in pins["assets"]} != {release_name + ext for ext in (".tar.gz", "-aot.tar.gz")}:
+        raise ValueError("ROM and AOT release names differ")
+    release = destination / release_name
     aot = destination / (release.name + "-aot")
     run(sys.executable, str(kernarium / "android/lineage-24/tools/install-release.py"),
         "--source", str(release), "--aot-artifact", str(aot))

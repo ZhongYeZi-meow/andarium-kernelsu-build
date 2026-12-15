@@ -80,7 +80,6 @@ def patch_host_sources(tab_source, app_source, helper, comparison_id):
     patch_anchor = "    if (!LCSharedUtils.certificatePassword || self.is32bit || self.dontSign) {"
     if app_source.count(import_anchor) != 1 or app_source.count(patch_anchor) != 1:
         raise ValueError("unexpected LiveContainer signing context")
-    app_source = app_source.replace(import_anchor, import_anchor + '\n#import "../codesign/CodeSigner.h"')
     ad_hoc = '''#if TARGET_OS_SIMULATOR
     // The upstream path skips signing without a device certificate. Its Mach-O
     // patch has changed code pages, so Simulator otherwise kills dlopen with
@@ -109,7 +108,8 @@ def prepare_host(src):
     expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / ".work/livecontainer"
     entry = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
     app_info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
-    if src.resolve() != expected or entry.resolve() != expected / entry.relative_to(src):
+    if src.resolve() != expected or any(path.resolve() != expected / path.relative_to(src)
+                                        for path in (entry, app_info)):
         raise ValueError("expected the disposable LiveContainer checkout")
     if hashlib.sha256(entry.read_bytes()).hexdigest() != TAB_VIEW_SHA256:
         raise ValueError("unexpected LiveContainer tab view")

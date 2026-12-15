@@ -1,27 +1,27 @@
 {
   "schema": 1,
   "repository": "imxieyi/Kernarium",
-  "tag": "andarium-1.2",
+  "tag": "andarium-1.3",
   "assets": [
     {
-      "name": "lineage24-mainline6.18-4k-20261201-los24-r33.tar.gz",
-      "sha256": "16213c57d17ddaeb0831e20f444428ea8ccb7e48ed7957f21c9b4057bdccc237"
+      "name": "lineage24-mainline6.18-4k-20261214-los24-r39.tar.gz",
+      "sha256": "a582da30c0959f20a898adb488bb3ec63cd4c6ead4516b1ee4e8b30dbd9e483d"
     },
     {
-      "name": "lineage24-mainline6.18-4k-20261201-los24-r33-aot.tar.gz",
-      "sha256": "ea0d65feaf759e12eb488c12e4a0516bc9ba9dea5395040331741607b0ae2856"
+      "name": "lineage24-mainline6.18-4k-20261214-los24-r39-aot.tar.gz",
+      "sha256": "db2fe32e7d048d72fcbe4980aa557b2ada9e11ccc1563634557d0f972cd92c74"
     }
   ],
   "stock_kernel": {
-    "name": "android-6.18-arm64-4k-order3-fix-d1.tar.gz",
-    "sha256": "4c193d43493822c6d263e8d5683bb1783b3ae761a9d0660d35c55117f67dd8a4",
-    "kernel_sha256": "209fab942df840e482ae5cf14be03fe85336b8f0e932e0f623470a7e32776761",
-    "config_sha256": "f58686bd0e81643eee5e8e5ee87d6433f5f40c497475252e0494aa74bdea2181"
+    "name": "android-6.18-arm64-4k-20261213-k61867r2-android-arm64.tar.gz",
+    "sha256": "d1f2a03df395d528777b5b27108cddfade53f17ffc939dbb902a1aac9a0b0eee",
+    "kernel_sha256": "962d786d8b60a3c7c0c236190d2b6d56c658c279641461c416eff8ea4f99f104",
+    "config_sha256": "71a1ed33b9cc1a95173b6d1db1196b3c3c38cb4b01fec4791682df7f6a5812c8"
   },
   "system_files": {
     "boot/kernel-command-line.txt": "4204d28f1ef1f71a869830c86f2d0547477e8220e682769f084fa24e31ff85fa",
-    "release-manifest.json": "114b26605c5e3f5e3887fd053b8d7937e4490500d5598da782c77876bc7e8a19",
-    "guest/partition-layout.json": "83d8fa2d3ee02e44ffdafd592f6c0a00d41706d98dc9eb6b614be89a86f3c50b",
-    "guest/system.img": "e3ebe5bb47f59e14d8d46dc11cf9b22df1a947e38366d9d6c173ca407413344c"
+    "release-manifest.json": "bb63f735bd0707c3952754f4a7c1578823998b291e99aad1b0580e1f65fe4f00",
+    "guest/partition-layout.json": "9b4a19a9a181bf4da00e5241ace41a519d796617ac726c3a37d6cc005ae9e0c9",
+    "guest/system.img": "4d54991a370b8a89841efee31b7a77ec8f51381a20b999696ef6cddcae4171f0"
   }
 }

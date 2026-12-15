@@ -50,11 +50,11 @@ Android 停止后，首页的「Root权限（KernelSU）」决定下一次启动
 ### 构建与资源
 
 手动运行 `Experimental Andarium IPA and Android runtime`，传入成功的 `kernelsu-builtin-probe` 运行 ID。
-Apple 构建从固定源码一起重建 Andarium 主程序和 runtime（API 58）。`ios` 任务生成未签名的实验 IPA，
+Apple 构建从固定源码一起重建 Andarium 主程序和 runtime（API 66）。`ios` 任务生成未签名的实验 IPA，
 `ios-simulator` 任务构建并运行模拟器测试。实验产物不更新正式发布描述文件。
 
-`apple-assets.lock.json` 固定普通内核、Android 17 / LineageOS 24 r33 系统及其 AOT 输入。
-`kernelsu-userspace.lock.json` 固定官方 Manager。构建逐一比对两份内核及其配置，检查 framework、
+`sources.lock.json` 固定 Kernarium 1.3 与官方 KernelSU 的 reviewed commit。`apple-assets.lock.json` 固定普通内核、Andarium 1.3 / Android 17 / LineageOS 24 r39 系统及其 AOT 输入。
+`kernelsu-userspace.lock.json` 分别核验内核适配提交与官方 v3.3.2 Manager 对应的 release userspace 源码，并固定官方 Manager。构建逐一比对两份内核及其配置，检查 framework、
 应用和 IPA 中的内核段与资源。应用使用原始系统盘、发布清单和启动文件，保留 AOT 绑定。
 清单中保留原始元数据，应用不读取旧 Root 配置来选内核，也不打包 Magisk APK 或修改版启动镜像。
 本流程不重编 Android ROM，也不改变已有实例的语言。
@@ -62,7 +62,7 @@ Apple 构建从固定源码一起重建 Andarium 主程序和 runtime（API 58�
 ### 为新编译的 ROM 设置简体中文
 
 在独立的 x86_64 Linux 构建环境准备源码。下面的选项只改 LineageOS 产品配置，
-不影响 Apple 工作流使用的 r33 预编译镜像。默认使用新工作目录，不能覆盖现有源码。
+不影响 Apple 工作流使用的 r39 预编译镜像。默认使用新工作目录，不能覆盖现有源码。
 
 ```sh
 python3 scripts/prepare_sources.py --work .work/rom-zh-cn --rom-zh-cn
@@ -80,7 +80,7 @@ python3 scripts/check_rom_locale.py --target-files "$TARGET_FILES"
 
 检查器要求系统和产品分区的 `ro.product.locale` 都是 `zh-CN`，并核对产品名和记录归档摘要。
 发布前仍需通过上游完整校验，重新生成系统盘、发布清单和匹配的 AOT 文件，再更新 Apple 输入锁。
-用空白数据盘验收向导的默认语言，另用已有实例检查用户选择是否保留。当前 r33 可在首次开机向导手动选简体中文。
+用空白数据盘验收向导的默认语言，另用已有实例检查用户选择是否保留。当前 r39 可在首次开机向导手动选简体中文。
 
 ### Simulator 验收
 
@@ -105,7 +105,7 @@ LiveContainer 对照要求手动设置 `platform=ios-simulator`、`simulator_pro
 `standalone/guest.json`。该模式跳过常规内核切换测试，所以总报告中的 `manager_first_install` 不代表这两组结果。
 该对照只运行模拟器构建，不能证明 IPA 已在 iOS 真机执行，也不验证真机签名或内存权限。
 
-每次启动使用独立宿主进程、同一台 Simulator 和同一份数据盘。报告核对 XCTest 摘要、数据标记、内核配置、
+常规内核切换测试每次启动使用独立宿主进程、同一台 Simulator 和同一份数据盘。报告核对 XCTest 摘要、数据标记、内核配置、
 原版 ramdisk 和 SELinux Enforcing。功能测试只额外安装普通测试 APK 和检查工具，核对应用 UID 与五次原始结果。
 本地 Python 测试使用合成回执，实际授权结论取自 Simulator 的功能测试。
 

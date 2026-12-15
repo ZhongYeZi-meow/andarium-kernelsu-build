@@ -47,6 +47,31 @@ class KprobeTopic(unittest.TestCase):
             topic.materialize_topic(self.source)
         self.assertEqual(result, self.snapshot())
 
+    def test_newer_linux_cleanup_is_preserved(self):
+        name = "kernel/kprobes.c"
+        upstream = self.original[name].decode()
+        old = '''		ret = arm_kprobe(p);
+		if (ret) {
+			hlist_del_rcu(&p->hlist);
+			synchronize_rcu();
+		}
+'''
+        fixed = '''		ret = arm_kprobe(p);
+		if (ret) {
+			hlist_del_rcu(&p->hlist);
+			synchronize_rcu();
+			arch_remove_kprobe(p);
+			return ret;
+		}
+'''
+        self.assertEqual(upstream.count(old), 1)
+        path = self.source / name
+        path.write_text(upstream.replace(old, fixed, 1))
+        topic.materialize_topic(self.source)
+        result = path.read_text()
+        self.assertEqual(result.count(fixed), 1)
+        self.assertNotIn(old, result)
+
     def test_bad_last_input_does_not_partially_write(self):
         path = self.source / topic.EDITED[-1]
         path.write_text("unreviewed upstream code\n")

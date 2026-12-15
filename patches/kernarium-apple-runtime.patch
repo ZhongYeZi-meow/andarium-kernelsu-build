@@ -1,12 +1,13 @@
 diff --git a/scripts/audit-source-tree.cmake b/scripts/audit-source-tree.cmake
-index 3d9efff..d922c39 100644
+index 95771b514e998043ba958e56c6ee0737e508140d..8cd0d7b3d04241cd581393f1edd0d3154051e415 100644
 --- a/scripts/audit-source-tree.cmake
 +++ b/scripts/audit-source-tree.cmake
-@@ -314,11 +314,12 @@ foreach(FIRST_PARTY_SCOPE IN ITEMS
+@@ -416,11 +416,13 @@ foreach(
+     list(APPEND C_SOURCES ${SCOPED_C_SOURCES})
  endforeach()
  list(REMOVE_DUPLICATES C_SOURCES)
- set(ALLOWED_C_SOURCES
--    "${SOURCE_ROOT}/tests/consumer/apple/main.c")
+-set(ALLOWED_C_SOURCES "${SOURCE_ROOT}/tests/consumer/apple/main.c")
++set(ALLOWED_C_SOURCES
 +    "${SOURCE_ROOT}/tests/consumer/apple/main.c"
 +    "${SOURCE_ROOT}/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c")
  foreach(PATH IN LISTS C_SOURCES)
@@ -19,12 +20,12 @@ index 3d9efff..d922c39 100644
      endif()
      list(APPEND VIOLATIONS "${PATH}: project C source is not allowed")
 diff --git a/tests/tooling/cmake/test_source_tree_audit.cmake b/tests/tooling/cmake/test_source_tree_audit.cmake
-index cc0a5e2..5328fc9 100644
+index 1f61847473455d0e19c52c9b6ebd62449b203878..393177da11309a27a61a8af824a08777eeef27ba 100644
 --- a/tests/tooling/cmake/test_source_tree_audit.cmake
 +++ b/tests/tooling/cmake/test_source_tree_audit.cmake
-@@ -169,6 +169,11 @@ list(APPEND REJECTED
-     "andarium_stray\\.c: project C source is not allowed"
-     "guesthost_stray\\.c: project C source is not allowed")
+@@ -237,6 +237,11 @@ list(
+     "deckarium_stray\\.c: project C source is not allowed"
+ )
  list(APPEND ACCEPTED "vendored_stray\\.c: project C source")
 +uml_write_audit_fixture(kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
 +    "int fixture;")
@@ -33,4 +34,4 @@ index cc0a5e2..5328fc9 100644
 +list(APPEND REJECTED "stray_host\\.c: project C source is not allowed")
  
  uml_write_audit_fixture(darwin/cpu/fixture/cpu_layer.cpp
-     "#include \"runtime/fixture.hpp\"")
+     "#include \"runtime/fixture.hpp\""

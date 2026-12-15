@@ -102,21 +102,26 @@ extern void arch_disarm_kprobe(struct kprobe *p);
 	return 0;
 #endif
 ''')
-    # Fixed 6.18.60 removes a failed arm from the hash but then returns zero.
-    # Reclaim the prepared architecture resources and return the actual error.
-    edit(name, '''		ret = arm_kprobe(p);
+    # Linux 6.18.60 needs cleanup after a failed arm; newer stable sources
+    # already include it. Preserve exactly one of these reviewed contexts.
+    kprobe_arm = '''		ret = arm_kprobe(p);
 		if (ret) {
 			hlist_del_rcu(&p->hlist);
 			synchronize_rcu();
 		}
-''', '''		ret = arm_kprobe(p);
+'''
+    kprobe_arm_fixed = '''		ret = arm_kprobe(p);
 		if (ret) {
 			hlist_del_rcu(&p->hlist);
 			synchronize_rcu();
 			arch_remove_kprobe(p);
 			return ret;
 		}
-''')
+'''
+    if result[name].count(kprobe_arm) == 1:
+        result[name] = result[name].replace(kprobe_arm, kprobe_arm_fixed)
+    elif result[name].count(kprobe_arm_fixed) != 1:
+        raise ValueError(f"unreviewed kprobe arm cleanup context: {name}")
     return result
 
 

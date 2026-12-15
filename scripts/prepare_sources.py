@@ -127,6 +127,6 @@ if __name__ == "__main__":
     parser.add_argument("--apple-build", action="store_true",
                         help="apply Apple dependency build fixes independently of the kernel overlay")
     parser.add_argument("--rom-zh-cn", action="store_true",
-                        help="default a new LineageOS build to zh-CN, leaving the prebuilt r33 image unchanged")
+                        help="default a new LineageOS build to zh-CN, leaving the prebuilt r39 image unchanged")
     args = parser.parse_args()
     prepare(args.work.resolve(), args.kernelsu_build, args.apple_build, args.rom_zh_cn)

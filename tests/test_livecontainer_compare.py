@@ -132,7 +132,7 @@ class Comparison(unittest.TestCase):
         self.assertIn("#if TARGET_OS_SIMULATOR", result)
         self.assertIn("SecuritySigner adhocSignMachOAtPath", result)
         self.assertIn("if (!LCSharedUtils.certificatePassword || self.is32bit || self.dontSign)", result)
-        self.assertIn("#import \"../codesign/CodeSigner.h\"", result)
+        self.assertEqual(result.count('#import "../codesign/CodeSigner.h"'), 1)
         self.assertIn(".task { await compareSimulatorLaunch() }", patched_tab)
         self.assertTrue(patched_tab.endswith("// 42-2"))
         with self.assertRaises(ValueError):

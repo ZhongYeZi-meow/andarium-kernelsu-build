@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Stage only unmodified r33, AOT identity files and the pinned official Manager."""
+"""Stage only unmodified r39, AOT identity files and the pinned official Manager."""
 import hashlib
 import json
 from pathlib import Path
