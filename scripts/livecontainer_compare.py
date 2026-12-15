@@ -23,6 +23,7 @@ HOST = "com.kdt.livecontainer"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 RECEIPT = "Library/TestGuests/lc-comparison/comparison.json"
 TAB_VIEW_SHA256 = "00346adc9edf462cb9091f135ce01ebb038f70136cda4b6012e27db69d433b73"
+APP_INFO_SHA256 = "68f75b9af7e51b78af746895f1276acf8b5bb2b803ffe24e65845156a1a65d85"
 
 
 def run_id():
@@ -68,14 +69,17 @@ def prepare(entry):
 
 
 def prepare_host(src):
-    """Feed two fixed test inputs into the pinned host's existing SwiftUI URL handler."""
+    """Feed fixed requests into the pinned host and sign its Simulator guest."""
     check_build()
     expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / ".work/livecontainer"
     entry = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+    app_info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
     if src.resolve() != expected or entry.resolve() != expected / entry.relative_to(src):
         raise ValueError("expected the disposable LiveContainer checkout")
     if hashlib.sha256(entry.read_bytes()).hexdigest() != TAB_VIEW_SHA256:
         raise ValueError("unexpected LiveContainer tab view")
+    if hashlib.sha256(app_info.read_bytes()).hexdigest() != APP_INFO_SHA256:
+        raise ValueError("unexpected LiveContainer app info source")
     anchor = "        .onOpenURL { url in"
     source = entry.read_text(encoding="utf-8")
     if source.count(anchor) != 1:
@@ -87,6 +91,30 @@ def prepare_host(src):
 """
     entry.write_text(source.replace(anchor, task + anchor) + "\n" +
                      helper.read_text(encoding="utf-8").replace("__COMPARISON_RUN__", run_id()), encoding="utf-8")
+    import_anchor = '#import "../../LiveContainer/LCSharedUtils.h"'
+    patch_anchor = "    if (!LCSharedUtils.certificatePassword || self.is32bit || self.dontSign) {"
+    app_source = app_info.read_text(encoding="utf-8")
+    if app_source.count(import_anchor) != 1 or app_source.count(patch_anchor) != 1:
+        raise ValueError("unexpected LiveContainer signing context")
+    app_source = app_source.replace(import_anchor, import_anchor + '\n#import "../codesign/CodeSigner.h"')
+    ad_hoc = '''#if TARGET_OS_SIMULATOR
+    // The upstream path skips signing without a device certificate. Its Mach-O
+    // patch has changed code pages, so Simulator otherwise kills dlopen with
+    // CODESIGNING/Invalid Page before the guest reaches its entry point.
+    if (!LCSharedUtils.certificatePassword && !self.is32bit && !self.dontSign) {
+        BOOL ok = [SecuritySigner adhocSignMachOAtPath:[NSURL fileURLWithPath:execPath]
+                                               bundleId:infoPlist[@"CFBundleIdentifier"]
+                                        entitlementData:[NSData data]];
+        if (!ok) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SigningInProgress"];
+            completetionHandler(NO, @"Simulator ad hoc signing failed");
+            return;
+        }
+    }
+#endif
+'''
+    app_info.write_text(app_source.replace(patch_anchor, ad_hoc + patch_anchor), encoding="utf-8")
+    print("LiveContainer Simulator signing patch", hashlib.sha256(app_info.read_bytes()).hexdigest())
     print("LiveContainer comparison UI driver", run_id(), hashlib.sha256(entry.read_bytes()).hexdigest())
 
 

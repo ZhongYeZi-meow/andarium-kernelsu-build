@@ -109,10 +109,33 @@ class Comparison(unittest.TestCase):
     def test_host_driver_rejects_wrong_checkout_or_changed_source(self):
         src = self.root / ".work/livecontainer"
         tab = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+        info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
         tab.parent.mkdir(parents=True)
         tab.write_text("unexpected source")
+        info.parent.mkdir(parents=True)
+        info.write_text("unexpected signing source")
         with self.assertRaises(ValueError):
             lc.prepare_host(self.root)
         with self.assertRaises(ValueError):
             lc.prepare_host(src)
         self.assertEqual(tab.read_text(), "unexpected source")
+        self.assertEqual(info.read_text(), "unexpected signing source")
+
+    def test_host_preparation_adds_simulator_only_adhoc_signature(self):
+        import shutil
+
+        src = self.root / ".work/livecontainer"
+        tab = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+        info = src / "LiveContainerSwiftUI/Models/LCAppInfo.m"
+        tab.parent.mkdir(parents=True)
+        info.parent.mkdir(parents=True)
+        upstream = Path(lc.__file__).resolve().parents[1] / ".work/livecontainer-ci/upstream/LiveContainerSwiftUI"
+        shutil.copyfile(upstream / "Views/LCTabView.swift", tab)
+        shutil.copyfile(upstream / "Models/LCAppInfo.m", info)
+        lc.prepare_host(src)
+        result = info.read_text()
+        self.assertEqual(result.count("Simulator ad hoc signing failed"), 1)
+        self.assertIn("#if TARGET_OS_SIMULATOR", result)
+        self.assertIn("SecuritySigner adhocSignMachOAtPath", result)
+        self.assertIn("if (!LCSharedUtils.certificatePassword || self.is32bit || self.dontSign)", result)
+        self.assertIn("compareSimulatorLaunch()", tab.read_text())
