@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Exercise the Simulator comparison protocol with isolated synthetic records."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import livecontainer_compare as lc
+from apple_evidence import guest
+
+
+class Comparison(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(os.environ, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "2",
+                                     "LC_REVISION": "test", "GITHUB_WORKSPACE": tmp.name,
+                                     "APPLE_PLATFORM": "ios-simulator", "SIMULATOR_PROFILE": "roomy",
+                                     "KERNELSU_FUNCTIONAL": "0", "GITHUB_STEP_SUMMARY": str(self.root / "summary")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def group(self, name, result="success", **changes):
+        folder = self.root / name
+        folder.mkdir(exist_ok=True)
+        host = lc.HOST if name == "livecontainer" else lc.GUEST
+        row = {"run": "42-2", "simulator": name, "host": host, "source_executable_sha256": "a" * 64,
+               "first_result": result, "stage": "completed", **changes}
+        lc.write(folder / "launch.json", row)
+        if row["stage"] == "completed":
+            data = guest("initial", profile="roomy")
+            data.update(run="42-2", pid=101, stage="observed", android_boot=True, kernel="kernelsu",
+                        manager_opened=True)
+            data["manager_startup"].update(first_result=result, saw_failure=result == "failure",
+                                           saw_success=result != "unknown")
+            lc.write(folder / "guest.json", data)
+
+    def compare(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return lc.compare(self.root)
+
+    def test_two_matched_boot_receipts(self):
+        self.group("standalone")
+        self.group("livecontainer")
+        self.assertTrue(self.compare())
+
+    def test_first_failure_survives_later_success(self):
+        self.group("standalone")
+        self.group("livecontainer", "failure")
+        self.assertFalse(self.compare())
+        pair = json.loads((self.root / "livecontainer-comparison.json").read_bytes())
+        self.assertEqual(pair["status"], "failed")
+        self.assertEqual(pair["livecontainer"]["first_result"], "failure")
+
+    def test_missing_install_evidence_does_not_pass(self):
+        self.group("standalone")
+        self.group("livecontainer", "unknown")
+        self.assertFalse(self.compare())
+
+    def test_partial_run_keeps_only_verified_result(self):
+        self.group("standalone")
+        self.group("livecontainer", "not-run", stage="importing")
+        self.assertFalse(self.compare())
+        pair = json.loads((self.root / "livecontainer-comparison.json").read_bytes())
+        self.assertEqual(pair["status"], "incomplete")
+        self.assertEqual(pair["standalone"]["first_result"], "success")
+        self.assertEqual(pair["livecontainer"]["first_result"], "not-run")
+        self.assertEqual(pair["device_execution"], "not-run")
+        self.group("standalone", run="42-1")
+        with self.assertRaises(ValueError):
+            self.compare()
+
+    def test_rejects_reused_simulator_or_different_source(self):
+        self.group("standalone")
+        for change in ({"simulator": "standalone"}, {"source_executable_sha256": "b" * 64}):
+            self.group("livecontainer", **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.compare()
+
+    def test_rejects_stale_guest_even_when_other_group_is_absent(self):
+        self.group("livecontainer")
+        lc.write(self.root / "livecontainer/guest.json", {"run": "42-1"})
+        with self.assertRaises(ValueError):
+            self.compare()
+
+    def test_only_accepts_current_run_host_ack_once(self):
+        (self.root / "lc-ci-42-1-import.received").touch()
+
+        def acknowledge(ready, seconds, label):
+            self.assertTrue((self.root / "lc-ci-42-2-import.request").exists())
+            self.assertFalse(ready())
+            (self.root / "lc-ci-42-2-import.received").touch()
+            self.assertTrue(ready())
+
+        with patch.object(lc, "wait_for", side_effect=acknowledge):
+            lc.host_request(self.root, "import")
+            with self.assertRaises(ValueError):
+                lc.host_request(self.root, "import")
+            with self.assertRaises(ValueError):
+                lc.host_request(self.root, "unexpected")
+
+    def test_host_driver_rejects_wrong_checkout_or_changed_source(self):
+        src = self.root / ".work/livecontainer"
+        tab = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+        tab.parent.mkdir(parents=True)
+        tab.write_text("unexpected source")
+        with self.assertRaises(ValueError):
+            lc.prepare_host(self.root)
+        with self.assertRaises(ValueError):
+            lc.prepare_host(src)
+        self.assertEqual(tab.read_text(), "unexpected source")

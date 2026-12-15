@@ -277,17 +277,20 @@ jobs:
           path: .work/livecontainer
       - name: Import and run Andarium inside LiveContainer
         if: inputs.livecontainer_compare && matrix.platform == 'ios-simulator'
-        timeout-minutes: 65
+        timeout-minutes: 120
         run: |
           bash scripts/probe_livecontainer.sh .work/livecontainer "$OUTPUT_ROOT/livecontainer" \
             "$WORK_ROOT/derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app"
-      - name: Run standalone control and compare first installs
+      - name: Run standalone control
         if: always() && !cancelled() && inputs.livecontainer_compare && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success'
-        timeout-minutes: 48
+        timeout-minutes: 95
         run: |
           python3 scripts/livecontainer_compare.py control \
             "$WORK_ROOT/derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app" \
             "$OUTPUT_ROOT"
+      - name: Compare the two Manager first installs
+        if: always() && !cancelled() && inputs.livecontainer_compare && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success'
+        run: python3 scripts/livecontainer_compare.py compare "$OUTPUT_ROOT"
       - name: Record actual stage outcomes
         if: always()
         env:

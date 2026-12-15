@@ -17,12 +17,12 @@ finish() {
   echo "stage=$stage exit=$rc" | tee -a "$out/result.txt"
   if [[ -n "$device" ]]; then
     xcrun simctl io "$device" screenshot "$out/host.png"
-    xcrun simctl spawn "$device" log show --last 5m --style compact \
-      --predicate 'process == "LiveContainer" OR eventMessage CONTAINS[c] "com.kdt.livecontainer"' \
+    xcrun simctl spawn "$device" log show --last 12m --style compact \
+      --predicate 'process == "LiveContainer" OR process == "Andarium" OR eventMessage CONTAINS[c] "com.kdt.livecontainer"' \
       > "$out/host.log" 2>&1
     for dir in "$HOME/Library/Logs/DiagnosticReports" \
        "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Logs/CrashReporter"; do
-      for report in "$dir"/LiveContainer*.ips "$dir"/LiveContainer*.crash; do
+      for report in "$dir"/LiveContainer*.ips "$dir"/LiveContainer*.crash "$dir"/Andarium*.ips; do
         if [[ -f "$report" && "$report" -nt "$out/launch.time" ]]; then
           cp "$report" "$out/"
         fi
@@ -49,6 +49,10 @@ test "$(git rev-parse HEAD)" = "$LC_REVISION"
   if [[ $# -lt 3 ]]; then echo 'Host only. Andarium and Android not run.'; fi
 } | tee "$out/result.txt"
 
+if [[ $# -eq 3 ]]; then
+  stage=host-comparison-ui
+  python3 "$scripts/livecontainer_compare.py" prepare-host "$src" | tee -a "$out/result.txt"
+fi
 stage=host-build
 xcodebuild -project LiveContainer.xcodeproj -scheme LiveContainer \
   -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
@@ -76,8 +80,10 @@ echo "runtime=$runtime model=$model" | tee -a "$out/result.txt"
 device=$(xcrun simctl create 'LiveContainer CI' "$model" "$runtime")
 xcrun simctl bootstatus "$device" -b
 stage=host-install
+echo "$stage $(date -u)" | tee -a "$out/result.txt"
 xcrun simctl install "$device" "$app"
 stage=host-launch
+echo "$stage $(date -u)" | tee -a "$out/result.txt"
 touch "$out/launch.time" "$out/host.stdout" "$out/host.stderr"
 launch=$(xcrun simctl launch --stdout="$out/host.stdout" --stderr="$out/host.stderr" "$device" "$bundle")
 echo "$launch" | tee -a "$out/result.txt"

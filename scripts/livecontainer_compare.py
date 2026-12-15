@@ -7,11 +7,11 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 import uuid
 import zipfile
 
@@ -22,20 +22,27 @@ GUEST = "com.imxieyi.andarium"
 HOST = "com.kdt.livecontainer"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 RECEIPT = "Library/TestGuests/lc-comparison/comparison.json"
+TAB_VIEW_SHA256 = "00346adc9edf462cb9091f135ce01ebb038f70136cda4b6012e27db69d433b73"
 
 
 def run_id():
     return str(int(os.environ["GITHUB_RUN_ID"])) + "-" + str(int(os.environ["GITHUB_RUN_ATTEMPT"]))
 
 
-def prepare(entry):
-    """Only instrument the copy under the disposable Simulator work root."""
-    work = Path(os.environ["WORK_ROOT"]).resolve()
-    expected = work / "kernarium/Andarium/Andarium/Live/AppEntry.swift"
-    if entry.resolve() != expected or os.environ.get("APPLE_PLATFORM") != "ios-simulator":
+def check_build():
+    if os.environ.get("APPLE_PLATFORM") != "ios-simulator":
         raise ValueError("invalid comparison build")
     if os.environ.get("SIMULATOR_PROFILE") != "roomy" or os.environ.get("KERNELSU_FUNCTIONAL") != "0":
         raise ValueError("choose roomy without functional checks")
+
+
+def prepare(entry):
+    """Only instrument the copy under the disposable Simulator work root."""
+    check_build()
+    work = Path(os.environ["WORK_ROOT"]).resolve()
+    expected = work / "kernarium/Andarium/Andarium/Live/AppEntry.swift"
+    if entry.resolve() != expected:
+        raise ValueError("invalid comparison build")
     source = entry.read_text()
     changes = {
         "        if overrides.screenArea == nil {": """        overrides.instance = "lc-comparison"
@@ -60,7 +67,30 @@ def prepare(entry):
     entry.write_text(source + "\n" + helper.read_text().replace("__COMPARISON_RUN__", run_id()))
 
 
-def sim(*args, timeout=90):
+def prepare_host(src):
+    """Feed two fixed test inputs into the pinned host's existing SwiftUI URL handler."""
+    check_build()
+    expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / ".work/livecontainer"
+    entry = src / "LiveContainerSwiftUI/Views/LCTabView.swift"
+    if src.resolve() != expected or entry.resolve() != expected / entry.relative_to(src):
+        raise ValueError("expected the disposable LiveContainer checkout")
+    if hashlib.sha256(entry.read_bytes()).hexdigest() != TAB_VIEW_SHA256:
+        raise ValueError("unexpected LiveContainer tab view")
+    anchor = "        .onOpenURL { url in"
+    source = entry.read_text(encoding="utf-8")
+    if source.count(anchor) != 1:
+        raise ValueError("unexpected LiveContainer URL handler")
+    helper = Path(__file__).resolve().parents[1] / "tests/apple/LiveContainerHostComparison.swift"
+    task = """        #if targetEnvironment(simulator)
+        .task { await compareSimulatorLaunch() }
+        #endif
+"""
+    entry.write_text(source.replace(anchor, task + anchor) + "\n" +
+                     helper.read_text(encoding="utf-8").replace("__COMPARISON_RUN__", run_id()), encoding="utf-8")
+    print("LiveContainer comparison UI driver", run_id(), hashlib.sha256(entry.read_bytes()).hexdigest())
+
+
+def sim(*args, timeout=240):
     return subprocess.check_output(["xcrun", "simctl", *map(str, args)], timeout=timeout, text=True).strip()
 
 
@@ -93,9 +123,9 @@ def package_simulator(app, archive):
     with tempfile.TemporaryDirectory() as tmp:
         payload = Path(tmp) / "Payload"
         payload.mkdir()
-        subprocess.run(["ditto", app, payload / "Andarium.app"], check=True, timeout=180)
+        subprocess.run(["ditto", app, payload / "Andarium.app"], check=True, timeout=420)
         subprocess.run(["ditto", "-c", "-k", "--keepParent", "--norsrc", payload, archive],
-                       check=True, timeout=480)
+                       check=True, timeout=720)
     with zipfile.ZipFile(archive) as z:
         prefix = "Payload/Andarium.app/"
         for file in ("Info.plist", "Andarium", "andarium-system/guest/system.img",
@@ -104,6 +134,19 @@ def package_simulator(app, archive):
                 raise ValueError("invalid Simulator archive member " + file)
         if plistlib.loads(z.read(prefix + "Info.plist")).get("DTPlatformName") != "iphonesimulator":
             raise ValueError("unexpected guest platform")
+        if z.read(prefix + "Andarium") != (app / "Andarium").read_bytes():
+            raise ValueError("archived executable differs from the build")
+
+
+def host_request(docs, action):
+    if action not in ("import", "launch"):
+        raise ValueError("invalid host action")
+    name = docs / f"lc-ci-{run_id()}-{action}"
+    ack = name.with_suffix(".received")
+    if ack.exists():
+        raise ValueError("unexpected prior host request")
+    name.with_suffix(".request").touch(exist_ok=False)
+    wait_for(ack.is_file, 180, "host UI to receive " + action)
 
 
 def hosted_home(device, container, app, out, stage):
@@ -111,20 +154,24 @@ def hosted_home(device, container, app, out, stage):
     meta = docs / "Applications" / (GUEST + ".app") / "LCAppInfo.plist"
     if meta.parent.exists():
         raise ValueError("unexpected existing installation")
+    stage("waiting-for-host-ui")
+    wait_for((docs / f"lc-ci-{run_id()}-ready").is_file, 180, "LiveContainer comparison UI")
     stage("packaging")
     archive = docs / "Andarium-simulator.ipa"
-    # The archive only exists inside this fresh host's sandbox. LiveContainer
-    # handles its import and guest launch through its own documented URL scheme.
+    # Keep the archive in the fresh Simulator host. Its SwiftUI handler receives
+    # the same local file URL that opening an IPA in the host would deliver.
     package_simulator(app, archive)
+    stage("import-requested")
+    host_request(docs, "import")
     stage("importing")
-    sim("openurl", device, "livecontainer://install?" + urllib.parse.urlencode({"url": archive.as_uri()}))
     wait_for(lambda: isinstance(load_plist(meta).get("installationDate"), datetime.datetime),
-             360, "LiveContainer installation date")
+             900, "LiveContainer installation date")
     stage("imported")
     sim("io", device, "screenshot", out / "imported.png")
     stage("launch-requested")
-    sim("openurl", device, "livecontainer://livecontainer-launch?bundle-name=" + GUEST + ".app")
-    folder = wait_for(lambda: load_plist(meta).get("LCDataUUID"), 90, "guest data folder")
+    host_request(docs, "launch")
+    stage("launch-received")
+    folder = wait_for(lambda: load_plist(meta).get("LCDataUUID"), 240, "guest data folder")
     if not isinstance(folder, str) or str(uuid.UUID(folder)) != folder.lower():
         raise ValueError("invalid LiveContainer data directory")
     return docs / "Data/Application" / folder
@@ -148,9 +195,11 @@ def exercise(app, out, device, bundle):
     out.mkdir(parents=True, exist_ok=True)
     summary = {"run": run_id(), "simulator": device, "host": bundle, "first_result": "not-run",
                "source_executable_sha256": hashlib.sha256((app / "Andarium").read_bytes()).hexdigest()}
+    started = time.monotonic()
 
     def stage(name):
         summary["stage"] = name
+        summary.setdefault("elapsed_seconds", {})[name] = round(time.monotonic() - started, 2)
         write(out / "launch.json", summary)
         print(bundle, name, flush=True)
 
@@ -170,7 +219,9 @@ def exercise(app, out, device, bundle):
     if info.get("CFBundleIdentifier") != GUEST or info.get("DTPlatformName") != "iphonesimulator":
         raise ValueError("expected the Andarium Simulator build")
     if not hosted:
-        sim("install", device, app, timeout=300)
+        stage("installing")
+        sim("install", device, app, timeout=1200)
+        stage("installed")
     container = Path(sim("get_app_container", device, bundle, "data")).resolve(strict=True)
     if hosted:
         home = hosted_home(device, container, app, out, stage)
@@ -179,10 +230,11 @@ def exercise(app, out, device, bundle):
         if (home / RECEIPT).exists():
             raise ValueError("existing control guest")
         stage("launch-requested")
-        sim("launch", device, bundle)
+        sim("launch", "--stdout=" + str(out / "app.stdout"), "--stderr=" + str(out / "app.stderr"),
+            device, bundle)
     record = home / RECEIPT
     stage("awaiting-andarium")
-    wait_for(record.exists, 180, "Andarium scene")
+    wait_for(record.exists, 300, "Andarium scene")
     current = wait_for(poll, 2200, "Android first boot")
     outcome = observed_result(current, run_id())
     summary["first_result"] = outcome
@@ -194,19 +246,33 @@ def exercise(app, out, device, bundle):
 def compare(output):
     pair = {"run": run_id(), "device_execution": "not-run", "status": "incomplete",
             "livecontainer_revision": os.environ["LC_REVISION"]}
-    for name in ("livecontainer", "standalone"):
+    for name, bundle in (("livecontainer", HOST), ("standalone", GUEST)):
         folder = output / name
-        row = folder / "launch.json"
-        pair[name] = json.loads(row.read_bytes()) if row.exists() else {"stage": "not-run"}
-    a, b = pair["livecontainer"], pair["standalone"]
-    if all(s.get("stage") == "completed" for s in (a, b)):
-        if (a["host"] != HOST or b["host"] != GUEST or a["simulator"] == b["simulator"]
-                or a["source_executable_sha256"] != b["source_executable_sha256"]):
-            raise ValueError("comparison identities disagree")
-        for name in ("livecontainer", "standalone"):
-            raw = json.loads((output / name / "guest.json").read_bytes())
-            if pair[name]["run"] != run_id() or observed_result(raw, run_id()) != pair[name]["first_result"]:
+        launch = folder / "launch.json"
+        guest = folder / "guest.json"
+        if not launch.is_file():
+            if guest.exists():
+                raise ValueError("guest without a launch record")
+            pair[name] = {"stage": "not-run"}
+            continue
+        row = json.loads(launch.read_bytes())
+        if (row.get("run") != pair["run"] or row.get("host") != bundle or not row.get("simulator")
+                or not re.fullmatch("[0-9a-f]{64}", row.get("source_executable_sha256", ""))):
+            raise ValueError("unexpected launch identity for " + name)
+        raw = json.loads(guest.read_bytes()) if guest.exists() else None
+        if raw is not None and raw.get("run") != pair["run"]:
+            raise ValueError("stale guest record for " + name)
+        if row["stage"] == "completed":
+            if observed_result(raw, pair["run"]) != row["first_result"]:
                 raise ValueError("comparison evidence mismatch")
+        elif row["first_result"] != "not-run":
+            raise ValueError("result without a completed observation")
+        pair[name] = row
+    a, b = pair["livecontainer"], pair["standalone"]
+    if ("simulator" in a and "simulator" in b and (a["simulator"] == b["simulator"]
+            or a["source_executable_sha256"] != b["source_executable_sha256"])):
+        raise ValueError("comparison identities disagree")
+    if all(s["stage"] == "completed" for s in (a, b)):
         pair["status"] = "passed" if a["first_result"] == b["first_result"] == "success" else "failed"
     write(output / "livecontainer-comparison.json", pair)
     print(json.dumps(pair, indent=2))
@@ -227,7 +293,7 @@ def control(app, output):
         pads = [d for d in devices if d["isAvailable"] and d["name"].startswith("iPad")]
         model = next((d for d in pads if d["name"] == "iPad (A16)"), pads[0])
         device = sim("create", "Andarium control", model["deviceTypeIdentifier"], RUNTIME)
-        sim("bootstatus", device, "-b", timeout=480)
+        sim("bootstatus", device, "-b", timeout=720)
         exercise(app, out, device, GUEST)
     finally:
         if device:
@@ -236,18 +302,20 @@ def control(app, output):
                     sim(*cmd)
                 except subprocess.SubprocessError as e:
                     print("Simulator cleanup:", e)
-        matched = compare(output)
-    if not matched:
-        raise SystemExit("Incomplete or failed comparison")
 
 
 if __name__ == "__main__":
     mode, target, *args = sys.argv[1:]
     if mode == "prepare":
         prepare(Path(target))
+    elif mode == "prepare-host" and not args:
+        prepare_host(Path(target))
     elif mode == "hosted" and len(args) == 3 and args[2] == HOST:
         exercise(Path(target), Path(args[0]), args[1], HOST)
     elif mode == "control" and len(args) == 1:
         control(Path(target), Path(args[0]))
+    elif mode == "compare" and not args:
+        if not compare(Path(target)):
+            raise SystemExit("Incomplete or failed comparison")
     else:
-        raise SystemExit("expected prepare, hosted, or control")
+        raise SystemExit("expected prepare, prepare-host, hosted, control, or compare")
