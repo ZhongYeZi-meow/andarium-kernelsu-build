@@ -59,6 +59,10 @@ class ManagerHome(unittest.TestCase):
             self.assertIn("ManagerUIReceipt()", scene.read_text())
             source = entry.read_text()
             self.assertIn('"42-2"', source)
+            bootstrap = source.split('if overrides.instance == "manager-ui" {', 1)[1].split(
+                'if overrides.instance == "lc-comparison" {', 1)[0]
+            self.assertIn("model.create(Self.launchGuest(launch, on: model))", bootstrap)
+            self.assertIn("guard await Self.idle(model) else { return }", bootstrap)
             ui_branch = source.split("if fromUI {", 1)[1].split("} else {", 1)[0]
             self.assertIn('save("waiting-for-ui")', ui_branch)
             for call in ("model.start", "model.setRoot", "model.confirmRoot"):

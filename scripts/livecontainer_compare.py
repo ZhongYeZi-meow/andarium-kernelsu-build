@@ -55,7 +55,15 @@ def prepare(entry):
             '        model.jitPolicy = JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", '
             '"ANDARIUM_JIT_DEBUGGER": "0", "KERNARIUM_EXECUTION_ENGINE": "gadgets"])',
         "    func applyDeferred(to model: AppModel) async {": """    func applyDeferred(to model: AppModel) async {
-        if overrides.instance == "lc-comparison" || overrides.instance == "manager-ui" {
+        if overrides.instance == "manager-ui" {
+            // The test gets a fresh machine at Home, then taps KernelSU, confirms and starts it.
+            if model.guest == nil {
+                model.create(Self.launchGuest(launch, on: model))
+                guard await Self.idle(model) else { return }
+            }
+            return
+        }
+        if overrides.instance == "lc-comparison" {
             await compareColdBoot(model)
             return
         }""",
