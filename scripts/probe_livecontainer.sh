@@ -4,6 +4,7 @@
 set -euo pipefail
 
 src=$(cd "$1" && pwd)
+scripts=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 derived="$RUNNER_TEMP/lc-derived"
@@ -44,7 +45,8 @@ test "$(git rev-parse HEAD)" = "$LC_REVISION"
   uname -m
   xcodebuild -version
   xcrun simctl list runtimes
-  echo 'Andarium not run. Android not run. iOS device not tested.'
+  echo 'iOS device not tested.'
+  if [[ $# -lt 3 ]]; then echo 'Host only. Andarium and Android not run.'; fi
 } | tee "$out/result.txt"
 
 stage=host-build
@@ -88,3 +90,9 @@ awk -v pid="$pid" -v bundle="$bundle" \
   '$1 == pid && index($0, bundle) { print; found=1 } END { exit !found }' \
   "$out/host-services.txt" | tee -a "$out/result.txt"
 stage=host-alive
+if [[ $# -eq 3 ]]; then
+  stage=container-guest
+  xcrun simctl io "$device" screenshot "$out/before-import.png"
+  python3 "$scripts/livecontainer_compare.py" hosted "$3" "$out" "$device" "$bundle"
+  stage=container-guest-complete
+fi

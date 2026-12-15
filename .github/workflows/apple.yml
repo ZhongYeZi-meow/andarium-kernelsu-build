@@ -23,6 +23,10 @@ on:
         description: Verify Manager grant, stock denial, restored grant and revocation in one Android guest
         type: boolean
         default: false
+      livecontainer_compare:
+        description: Compare first boots directly and via LiveContainer (ios-simulator, roomy, no functional tests)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +41,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Check LiveContainer comparison inputs
+        if: inputs.livecontainer_compare
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.simulator_profile }}
+          FUNCTIONAL: ${{ inputs.kernelsu_functional }}
+        run: test "$PLATFORM/$PROFILE/$FUNCTIONAL" = ios-simulator/roomy/false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -105,7 +116,7 @@ jobs:
       KERNELSU_FUNCTIONAL: ${{ inputs.kernelsu_functional && '1' || '0' }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       KERNEL_RUN: ${{ inputs.kernel_run }}
-      GH_TOKEN: ${{ github.token }}
+      LC_REVISION: 5c4900e1f20d802c043646f55c93c66dcd131db0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -206,6 +217,8 @@ jobs:
             2>&1 | tee "$OUTPUT_ROOT/android-inputs.log"
       - name: Consume the verified experimental kernel run
         id: kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
         timeout-minutes: 125
         run: |
           set -euo pipefail
@@ -225,6 +238,8 @@ jobs:
           path: ${{ env.WORK_ROOT }}/ksu-fixtures
       - name: Build Andarium and package device IPA
         id: app
+        env:
+          LC_COMPARE: ${{ inputs.livecontainer_compare && '1' || '0' }}
         timeout-minutes: 40
         run: |
           set -euo pipefail
@@ -246,11 +261,33 @@ jobs:
           grep -F 'unreadableExpiredOrReplacedBootCannotPass() passed' "$OUTPUT_ROOT/manager-unit-tests.log"
       - name: Check kernel switching and optional authorization across Simulator launches
         id: execution
-        if: matrix.platform == 'ios-simulator'
+        if: matrix.platform == 'ios-simulator' && !inputs.livecontainer_compare
         timeout-minutes: ${{ inputs.kernelsu_functional && 170 || 105 }}
         run: |
           set -euo pipefail
           bash scripts/build-apple.sh test 2>&1 | tee "$OUTPUT_ROOT/execution.log"
+      - name: Fetch pinned LiveContainer for the comparison
+        if: inputs.livecontainer_compare && matrix.platform == 'ios-simulator'
+        uses: actions/checkout@v4
+        with:
+          repository: LiveContainer/LiveContainer
+          ref: ${{ env.LC_REVISION }}
+          submodules: recursive
+          persist-credentials: false
+          path: .work/livecontainer
+      - name: Import and run Andarium inside LiveContainer
+        if: inputs.livecontainer_compare && matrix.platform == 'ios-simulator'
+        timeout-minutes: 65
+        run: |
+          bash scripts/probe_livecontainer.sh .work/livecontainer "$OUTPUT_ROOT/livecontainer" \
+            "$WORK_ROOT/derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app"
+      - name: Run standalone control and compare first installs
+        if: always() && !cancelled() && inputs.livecontainer_compare && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success'
+        timeout-minutes: 48
+        run: |
+          python3 scripts/livecontainer_compare.py control \
+            "$WORK_ROOT/derived-simulator/Build/Products/Debug-iphonesimulator/Andarium.app" \
+            "$OUTPUT_ROOT"
       - name: Record actual stage outcomes
         if: always()
         env:
