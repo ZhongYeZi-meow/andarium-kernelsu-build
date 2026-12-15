@@ -147,11 +147,13 @@ struct KernelSUGuestTests {
                 "ios_device_enforcement": "not-tested", "apple_id_signing": "not-tested",
             ]
             if let startup {
-                let observation: [String: Any] = [
+                var observation: [String: Any] = [
                     "first_result": startup.firstResult.rawValue, "log_access": startup.logAccess,
                     "saw_success": startup.sawSuccess, "saw_failure": startup.sawFailure,
                     "bundled_error": startup.bundledError, "fallback_error": startup.fallbackError,
+                    "driver_unavailable": startup.driverUnavailable, "directory_error": startup.directoryError,
                 ]
+                if let cost = startup.firstCostMS { observation["first_cost_ms"] = cost }
                 evidence["manager_startup"] = observation
             }
             let data = try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys, .prettyPrinted])

@@ -291,6 +291,10 @@ jobs:
       - name: Compare the two Manager first installs
         if: always() && !cancelled() && inputs.livecontainer_compare && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success'
         run: python3 scripts/livecontainer_compare.py compare "$OUTPUT_ROOT"
+      - name: Tap the real Andarium controls and validate the first Manager receipt
+        if: always() && !cancelled() && inputs.livecontainer_compare && matrix.platform == 'ios-simulator' && steps.app.outcome == 'success'
+        timeout-minutes: 70
+        run: python3 scripts/first_boot_ui.py "$WORK_ROOT" "$OUTPUT_ROOT"
       - name: Record actual stage outcomes
         if: always()
         env:

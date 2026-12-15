@@ -46,7 +46,7 @@ def prepare(entry):
         raise ValueError("invalid comparison build")
     source = entry.read_text()
     changes = {
-        "        if overrides.screenArea == nil {": """        overrides.instance = "lc-comparison"
+        "        if overrides.screenArea == nil {": """        overrides.instance = environment["ANDARIUM_UI_FIRST_BOOT"] == "1" ? "manager-ui" : "lc-comparison"
         overrides.memoryMiB = 3072
         overrides.vCPUCount = 2
         overrides.displayScale = .points
@@ -55,7 +55,7 @@ def prepare(entry):
             '        model.jitPolicy = JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", '
             '"ANDARIUM_JIT_DEBUGGER": "0", "KERNARIUM_EXECUTION_ENGINE": "gadgets"])',
         "    func applyDeferred(to model: AppModel) async {": """    func applyDeferred(to model: AppModel) async {
-        if overrides.instance == "lc-comparison" {
+        if overrides.instance == "lc-comparison" || overrides.instance == "manager-ui" {
             await compareColdBoot(model)
             return
         }""",
@@ -65,6 +65,18 @@ def prepare(entry):
             raise ValueError("unexpected AppEntry context: " + anchor)
         source = source.replace(anchor, replacement)
     helper = Path(__file__).resolve().parents[1] / "tests/apple/LiveContainerComparison.swift"
+    # Only the Simulator comparison has a UI test observer. Keep this out of device builds.
+    scene = entry.parent.parent / "Shared/AndariumApp.swift"
+    original = scene.read_text()
+    anchor = "        // Toggles take the jade accent too, not the system green."
+    if original.count(anchor) != 1:
+        raise ValueError("unexpected live scene context")
+    scene.write_text(original.replace(anchor, """        .overlay(alignment: .top) {
+            if entry.overrides.instance == "manager-ui" {
+                ManagerUIReceipt()
+            }
+        }
+""" + anchor) + "\n" + (helper.parent / "ManagerUIReceipt.swift").read_text())
     entry.write_text(source + "\n" + helper.read_text().replace("__COMPARISON_RUN__", run_id()))
 
 

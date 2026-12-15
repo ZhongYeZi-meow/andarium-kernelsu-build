@@ -61,6 +61,7 @@ app)
         if [ "${LC_COMPARE:-0}" = 1 ]; then
             # Build one self-contained Simulator executable for both cold launches.
             arguments+=(ENABLE_DEBUG_DYLIB=NO)
+            cp "$script_root/../tests/apple/ManagerFirstInstallUITests.swift" Andarium/AndariumUITests/
             python3 "$script_root/livecontainer_compare.py" prepare Andarium/Andarium/Live/AppEntry.swift
         fi
         cp "$script_root/../tests/apple/KernelSUGuestTests.swift" Andarium/AndariumTests/

@@ -19,7 +19,9 @@ extension AppEntry {
             }
         }
 
-        guard overrides.instance == "lc-comparison", model.guest == nil,
+        let fromUI = overrides.instance == "manager-ui"
+        result["input"] = fromUI ? "xcui" : "model"
+        guard (fromUI || overrides.instance == "lc-comparison"), model.guest == nil,
               !FileManager.default.fileExists(atPath: file.path) else {
             save("unexpected-existing-guest")
             return
@@ -36,12 +38,27 @@ extension AppEntry {
         }
         result["vcpus"] = guest.cores
         result["guest_memory_mib"] = guest.memoryMiB
-        model.setRoot(true)
-        guard model.rootWarningShowing else { save("selection-failed"); return }
-        model.confirmRoot()
-        guard model.rootOn, model.alert == nil else { save("selection-failed"); return }
-        save("boot-requested")
-        await model.startAfterSceneReading(.normal)
+        if fromUI {
+            guard !model.rootOn else { save("already-enabled"); return }
+            let initial = model.bootRun
+            save("waiting-for-ui")
+            let limit = ContinuousClock.now + .seconds(300)
+            while model.bootRun == initial && ContinuousClock.now < limit && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard !Task.isCancelled, model.rootOn, model.bootRun == initial + 1 else {
+                save("ui-start-missing")
+                return
+            }
+            save("boot-requested")
+        } else {
+            model.setRoot(true)
+            guard model.rootWarningShowing else { save("selection-failed"); return }
+            model.confirmRoot()
+            guard model.rootOn, model.alert == nil else { save("selection-failed"); return }
+            save("boot-requested")
+            await model.startAfterSceneReading(.normal)
+        }
         let run = model.bootRun
         let deadline = ContinuousClock.now + .seconds(2100)
         var observationDeadline: ContinuousClock.Instant?
@@ -66,11 +83,13 @@ extension AppEntry {
                     result["manager_receipt"] = receipt?.installed == true
                     result["manager_opened"] = receipt?.opened == true
                     result["manager_version_code"] = model.guest?.root.appVersionCode ?? 0
-                    let observation: [String: Any] = [
+                    var observation: [String: Any] = [
                         "first_result": startup.firstResult.rawValue, "log_access": startup.logAccess,
                         "saw_success": startup.sawSuccess, "saw_failure": startup.sawFailure,
                         "bundled_error": startup.bundledError, "fallback_error": startup.fallbackError,
+                    "driver_unavailable": startup.driverUnavailable, "directory_error": startup.directoryError,
                     ]
+                    if let cost = startup.firstCostMS { observation["first_cost_ms"] = cost }
                     result["manager_startup"] = observation
                     save("observed")
                     return
