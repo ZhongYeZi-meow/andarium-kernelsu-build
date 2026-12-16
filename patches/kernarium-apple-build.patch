@@ -1,5 +1,5 @@
 diff --git a/dependencies/build-apple-gpu.sh b/dependencies/build-apple-gpu.sh
-index 0e9577c9e9331b858bef9c6ad39dfa769fe35f7e..0dd55dfc48bbf7c0a2b69e73e156382732d18dc7 100755
+index 0e9577c9e9331b858bef9c6ad39dfa769fe35f7e..cb90f40019e8c23eb648bc019746c9af5dd0822e 100755
 --- a/dependencies/build-apple-gpu.sh
 +++ b/dependencies/build-apple-gpu.sh
 @@ -300,15 +300,18 @@ else
@@ -82,3 +82,18 @@ index 0e9577c9e9331b858bef9c6ad39dfa769fe35f7e..0dd55dfc48bbf7c0a2b69e73e1563827
  # vtn_bindgen2 and the drivers' precompiled shader compilers run on the build
  # machine. A cross configuration cannot produce them -- they would have to link
  # build machine targets against the host machine's vtn, nir and util, which
+@@ -662,13 +670,7 @@ if [ "$SOFTWARE" -eq 0 ]; then
+ 		-Dvulkan-include-dir="$VULKAN_HEADERS_SOURCE/include" \
+ 		-Dvulkan-library-file="$KOSMICKRISP_BINARY"
+ else
+-	set -- "$@" \
+-		-Drender-server-mode=thread \
+-		-Dvenus=true -Dvulkan-dload=false -Dvulkan-preload=false \
+-		-Dvenus-protocol-dir="$VENUS_PROTOCOL_BUILD" \
+-		-Dvulkan-include-dir="$VULKAN_HEADERS_SOURCE/include" \
+-		-Dvulkan-library-file="$STAGE/Frameworks/Lavapipe.framework/Lavapipe" \
+-		-Dvenus-kosmickrisp-hooks=false
++	set -- "$@" -Dvenus=false
+ fi
+ # The renderer compiles the path of its render server executable in from its
+ # prefix. The server runs as a thread of the host here and is never executed,
