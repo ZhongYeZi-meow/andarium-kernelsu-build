@@ -122,7 +122,7 @@ struct KernelSUGuestTests {
                 try #require(!settings.contains(entry), "Guest config unexpectedly has \(entry)")
             }
             // Only the first launch installs Manager. Its four scheduled snapshots
-            // sleep for 120 s in total, with two bounded 5 s reads per snapshot.
+            // sleep for 120 s in total, plus at most 13 s of reads per snapshot.
             // Freeze the outcome before any functional test can reopen Manager.
             let startup: ManagerStartupReport?
             if boot == .initial {

@@ -17,9 +17,6 @@ def confirm(row, expected):
         raise ValueError("the launch did not wait for UI input")
     if outcome != "success":
         raise ValueError("first observed Manager install: " + outcome)
-    ms = row["manager_startup"].get("first_cost_ms")
-    if type(ms) is not int or not 0 <= ms <= 0xFFFFFFFF:
-        raise ValueError("missing or invalid first installation duration")
     return outcome
 
 

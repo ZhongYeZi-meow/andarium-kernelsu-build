@@ -55,15 +55,7 @@ def prepare(entry):
             '        model.jitPolicy = JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", '
             '"ANDARIUM_JIT_DEBUGGER": "0", "KERNARIUM_EXECUTION_ENGINE": "gadgets"])',
         "    func applyDeferred(to model: AppModel) async {": """    func applyDeferred(to model: AppModel) async {
-        if overrides.instance == "manager-ui" {
-            // The test gets a fresh machine at Home, then taps KernelSU, confirms and starts it.
-            if model.guest == nil {
-                model.create(Self.launchGuest(launch, on: model))
-                guard await Self.idle(model) else { return }
-            }
-            return
-        }
-        if overrides.instance == "lc-comparison" {
+        if overrides.instance == "manager-ui" || overrides.instance == "lc-comparison" {
             await compareColdBoot(model)
             return
         }""",
@@ -240,10 +232,21 @@ def observed_result(row, expected_run):
     if (row.get("stage") != "observed" or type(row.get("pid")) is not int or row["pid"] <= 0
             or row.get("vcpus") != expected["vcpus"] or row.get("guest_memory_mib") != expected["guest_memory_mib"]
             or row.get("cpu_engine") != "gadgets" or row.get("android_boot") is not True
+            or row.get("boot_completed") != "1" or row.get("selinux") != "Enforcing"
+            or not isinstance(row.get("kernel_release"), str)
+            or not re.fullmatch(r"6\.18\.67(?:[-+][A-Za-z0-9._+-]*)?", row["kernel_release"])
             or row.get("kernel") != "kernelsu" or row.get("manager_version_code") != 32767
             or row.get("manager_receipt") is not True or row.get("manager_opened") is not True):
         raise ValueError("incomplete Andarium first boot or unexpected configuration")
-    return manager_install_result(row.get("manager_startup"))
+    startup = row.get("manager_startup")
+    outcome = manager_install_result(startup)
+    if any(type(startup.get(flag)) is not bool for flag in ("directory_error", "driver_unavailable")):
+        raise ValueError("missing Manager diagnostics")
+    if outcome != "unknown":
+        cost = startup.get("first_cost_ms")
+        if type(cost) is not int or not 0 <= cost <= 0xFFFFFFFF:
+            raise ValueError("missing or invalid first installation duration")
+    return outcome
 
 
 def exercise(app, out, device, bundle):

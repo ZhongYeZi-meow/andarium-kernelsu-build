@@ -23,7 +23,10 @@ private struct ManagerUIReceipt: View {
                    let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    row["input"] as? String == "xcui", row["stage"] as? String == "observed",
                    let startup = row["manager_startup"] as? [String: Any],
-                   let value = startup["first_result"] as? String {
+                   let value = startup["first_result"] as? String,
+                   value == "failure" || (value == "success"
+                       && row["manager_receipt"] as? Bool == true
+                       && row["manager_opened"] as? Bool == true) {
                     outcome = value
                     return
                 }

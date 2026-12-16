@@ -1392,10 +1392,10 @@ index 626b50c9d1c9163401173c9abb2f170f39604722..00000000000000000000000000000000
 -}
 diff --git a/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee53670894e4c5
+index 0000000000000000000000000000000000000000..4add396dab2c8b4077d8bb3f0803b1ac3ded9565
 --- /dev/null
 +++ b/Andarium/AndariumCore/Sources/AndariumCore/ManagerStartupReport.swift
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,151 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +import Foundation
@@ -1417,6 +1417,9 @@ index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee5367
 +    public private(set) var driverUnavailable = false
 +    public private(set) var sawSuccess = false
 +    public private(set) var sawFailure = false
++    private var androidBootCompleted: String?
++    private var androidKernelRelease: String?
++    private var selinuxMode: String?
 +
 +    public init() {}
 +
@@ -1436,6 +1439,15 @@ index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee5367
 +    public static func sample(shell: any GuestShell) async -> ManagerStartupReport {
 +        var result = ManagerStartupReport()
 +        guard !Task.isCancelled else { return result }
++        result = await sampleLogs(shell: shell)
++        guard !Task.isCancelled else { return result }
++        let boot = try? await shell.run("getprop sys.boot_completed && uname -r && getenforce", limit: .seconds(3))
++        result.observeBootContext(boot)
++        return result
++    }
++
++    private static func sampleLogs(shell: any GuestShell) async -> ManagerStartupReport {
++        var result = ManagerStartupReport()
 +        let listing = try? await shell.run("pm list packages -U --user 0 \(KernelSUManager.package)", limit: .seconds(5))
 +        guard let listing, let owner = uid(listing), !Task.isCancelled else {
 +            result.readFailed = true
@@ -1447,6 +1459,20 @@ index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee5367
 +            + "-e '^(ksu failed:|su failed:|install result:|ksud::cli: Error:)' KernelSU:I KsuCli:W '*:S'"
 +        result.observe(try? await shell.run(command, limit: .seconds(5)))
 +        return result
++    }
++
++    /// Keep only bounded, known-shaped values from read-only guest commands.
++    mutating func observeBootContext(_ output: GuestShellOutput?) {
++        guard let output, output.exitCode == 0 else { return }
++        let lines = output.text.split(whereSeparator: \.isNewline).map(String.init)
++        guard lines.count == 3 else { return }
++        if lines[0] == "0" || lines[0] == "1" { androidBootCompleted = lines[0] }
++        let release = lines[1]
++        if release.utf8.count <= 64,
++           release.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9._+-]*)?$"#, options: .regularExpression) != nil {
++            androidKernelRelease = release
++        }
++        if ["Enforcing", "Permissive", "Disabled"].contains(lines[2]) { selinuxMode = lines[2] }
 +    }
 +
 +    mutating func observe(_ output: GuestShellOutput?) {
@@ -1487,6 +1513,9 @@ index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee5367
 +        fallbackError = fallbackError || later.fallbackError
 +        directoryError = directoryError || later.directoryError
 +        driverUnavailable = driverUnavailable || later.driverUnavailable
++        if let value = later.androidBootCompleted { androidBootCompleted = value }
++        if let value = later.androidKernelRelease { androidKernelRelease = value }
++        if let value = later.selinuxMode { selinuxMode = value }
 +        if firstResult == .unknown {
 +            firstResult = later.firstResult
 +            firstCostMS = later.firstCostMS
@@ -1501,7 +1530,10 @@ index 0000000000000000000000000000000000000000..513d63093fa313a8f0578ca66cee5367
 +
 +    public var entry: BugReportArchive.Entry {
 +        let lines = [
-+            "scope: current guest run, observed Manager main-buffer logs only",
++            "scope: current guest run, Manager logs and read-only Android boot metadata",
++            "Android boot completed: \(androidBootCompleted ?? "unknown")",
++            "Android kernel release: \(androidKernelRelease ?? "unknown")",
++            "SELinux mode: \(selinuxMode ?? "unknown")",
 +            "log access: \(logAccess)",
 +            "bundled helper error: \(bundledError ? "seen" : "not-observed")",
 +            "fallback shell error: \(fallbackError ? "seen" : "not-observed")",
@@ -2919,10 +2951,10 @@ index 0c6a360636f8e76622c3c0fc1c9b08908bc0811d..00000000000000000000000000000000
 -}
 diff --git a/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..05d17f65b8109f4dca6bd61f2aaa38d24a902dc9
+index 0000000000000000000000000000000000000000..b882126e01d317656e9321b8b2a1889cdeeb4ed6
 --- /dev/null
 +++ b/Andarium/AndariumCore/Tests/AndariumCoreTests/ManagerStartupReportTests.swift
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,166 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +import Foundation
@@ -2942,20 +2974,29 @@ index 0000000000000000000000000000000000000000..05d17f65b8109f4dca6bd61f2aaa38d2
 +
 +    @Test func exactOwnerAndFilteredMainBuffer() async {
 +        let shell = RootScriptedShell { command in
-+            let output = command.hasPrefix("pm ")
-+                ? "package:me.weishu.kernelsu.other uid:10122\npackage:me.weishu.kernelsu uid:10123\n"
-+                : "W/KsuCli  : install result: true, cost: 9729ms\n"
++            let output: String
++            if command.hasPrefix("getprop ") {
++                output = "1\n6.18.67-g4231a6e02533\nEnforcing\n"
++            } else if command.hasPrefix("pm ") {
++                output = "package:me.weishu.kernelsu.other uid:10122\npackage:me.weishu.kernelsu uid:10123\n"
++            } else {
++                output = "W/KsuCli  : install result: true, cost: 9729ms\n"
++            }
 +            return GuestShellOutput(text: output, exitCode: 0)
 +        }
 +        let result = await ManagerStartupReport.sample(shell: shell)
 +        #expect(result.firstResult == .success)
 +        #expect(result.logAccess == "readable")
-+        #expect(shell.commands.count == 2)
++        #expect(shell.commands.count == 3)
++        #expect(shell.commands.last == "getprop sys.boot_completed && uname -r && getenforce")
 +        #expect(shell.commands.first == "pm list packages -U --user 0 me.weishu.kernelsu")
-+        #expect(shell.commands.last?.contains("-b main -d -v tag --uid=10123 -m 64 ") == true)
-+        #expect(shell.commands.last?.hasSuffix("KsuCli:W '*:S'") == true)
++        #expect(shell.commands.dropFirst().first?.contains("-b main -d -v tag --uid=10123 -m 64 ") == true)
++        #expect(shell.commands.dropFirst().first?.hasSuffix("KsuCli:W '*:S'") == true)
 +        #expect(result.entry.name == "andarium/manager-startup.txt")
 +        #expect(text(result).contains("first observed userspace install result: success"))
++        #expect(text(result).contains("Android boot completed: 1"))
++        #expect(text(result).contains("Android kernel release: 6.18.67-g4231a6e02533"))
++        #expect(text(result).contains("SELinux mode: Enforcing"))
 +        #expect(!text(result).contains("10123"))
 +    }
 +
@@ -2966,10 +3007,43 @@ index 0000000000000000000000000000000000000000..05d17f65b8109f4dca6bd61f2aaa38d2
 +                        "package:me.weishu.kernelsu uid:1000", "package:me.weishu.kernelsu uid:bad"] {
 +            let shell = RootScriptedShell { _ in GuestShellOutput(text: listing, exitCode: 0) }
 +            let result = await ManagerStartupReport.sample(shell: shell)
-+            #expect(shell.commands.count == 1)
++            #expect(shell.commands.count == 2)
 +            #expect(text(result).contains("log access: unavailable"))
 +        }
 +        #expect(ManagerStartupReport.uid(GuestShellOutput(text: valid, exitCode: 1)) == nil)
++    }
++
++    @Test func bootContextAcceptsOnlyKnownValuesAndKeepsLatestValidSnapshot() {
++        var report = ManagerStartupReport()
++        report.observeBootContext(GuestShellOutput(
++            text: "1\n6.18.67-g4231a6e02533\nEnforcing\n", exitCode: 0))
++        report.observeBootContext(GuestShellOutput(
++            text: "maybe\n/data/adb\nunknown\n", exitCode: 0))
++        #expect(text(report).contains("Android boot completed: 1"))
++        #expect(text(report).contains("Android kernel release: 6.18.67-g4231a6e02533"))
++        #expect(text(report).contains("SELinux mode: Enforcing"))
++
++        var empty = ManagerStartupReport()
++        empty.observeBootContext(GuestShellOutput(
++            text: "maybe\n/data/adb\nunknown\n", exitCode: 0))
++        #expect(text(empty).contains("Android boot completed: unknown"))
++        #expect(text(empty).contains("Android kernel release: unknown"))
++        #expect(text(empty).contains("SELinux mode: unknown"))
++    }
++
++    @Test func bootContextSurvivesAnUninstalledManager() async {
++        let shell = RootScriptedShell { command in
++            if command.hasPrefix("getprop ") {
++                return GuestShellOutput(text: "1\n6.18.67-g4231a6e02533\nEnforcing\n", exitCode: 0)
++            }
++            return GuestShellOutput(text: "", exitCode: 0)
++        }
++        let result = await ManagerStartupReport.sample(shell: shell)
++        #expect(shell.commands.count == 2)
++        #expect(text(result).contains("Android boot completed: 1"))
++        #expect(text(result).contains("Android kernel release: 6.18.67-g4231a6e02533"))
++        #expect(text(result).contains("SELinux mode: Enforcing"))
++        #expect(text(result).contains("log access: unavailable"))
 +    }
 +
 +    @Test func firstFailureSurvivesRetriesAndRotation() {

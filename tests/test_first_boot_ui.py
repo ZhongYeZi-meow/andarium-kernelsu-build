@@ -17,8 +17,8 @@ class ManagerHome(unittest.TestCase):
     def setUp(self):
         self.row = guest("initial", profile="roomy")
         self.row.update(input="xcui", stage="observed", pid=101, run="42-2", android_boot=True,
-                        kernel="kernelsu", manager_opened=True)
-        self.row["manager_startup"]["first_cost_ms"] = 113
+                        kernel="kernelsu", manager_opened=True, kernel_release="6.18.67-test", boot_completed="1")
+        self.row["manager_startup"].update(first_cost_ms=113, directory_error=False, driver_unavailable=False)
 
     def test_complete(self):
         self.assertEqual(ui.confirm(self.row, "42-2"), "success")
@@ -28,6 +28,15 @@ class ManagerHome(unittest.TestCase):
                        dict(kernel="stock"), dict(manager_opened=False), dict(manager_receipt=False)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 ui.confirm({**self.row, **change}, "42-2")
+
+    def test_guest_readback_required(self):
+        for change in (dict(selinux="Permissive"), dict(boot_completed=True), dict(kernel_release="6.18.670"),
+                       dict(kernel_release=None), dict(kernel_release="6.18.66-old")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ui.confirm({**self.row, **change}, "42-2")
+        for key in ("directory_error", "driver_unavailable"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                ui.confirm({**self.row, "manager_startup": {**self.row["manager_startup"], key: 0}}, "42-2")
 
     def test_duration_must_be_from_the_first_event(self):
         for cost in (None, True, -1, "0", 1 << 32):
@@ -59,10 +68,11 @@ class ManagerHome(unittest.TestCase):
             self.assertIn("ManagerUIReceipt()", scene.read_text())
             source = entry.read_text()
             self.assertIn('"42-2"', source)
-            bootstrap = source.split('if overrides.instance == "manager-ui" {', 1)[1].split(
-                'if overrides.instance == "lc-comparison" {', 1)[0]
-            self.assertIn("model.create(Self.launchGuest(launch, on: model))", bootstrap)
-            self.assertIn("guard await Self.idle(model) else { return }", bootstrap)
+            self.assertIn('if overrides.instance == "manager-ui" || overrides.instance == "lc-comparison" {\n'
+                          '            await compareColdBoot(model)\n            return', source)
+            self.assertEqual(source.count("model.create("), 1)
+            self.assertIn("model.create(Self.launchGuest(overrides, on: model))", source)
+            self.assertIn("guard await Self.idle(model)", source)
             ui_branch = source.split("if fromUI {", 1)[1].split("} else {", 1)[0]
             self.assertIn('save("waiting-for-ui")', ui_branch)
             for call in ("model.start", "model.setRoot", "model.confirmRoot"):

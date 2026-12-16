@@ -37,7 +37,10 @@ class Comparison(unittest.TestCase):
         if row["stage"] == "completed":
             data = guest("initial", profile="roomy")
             data.update(run="42-2", pid=101, stage="observed", android_boot=True, kernel="kernelsu",
-                        manager_opened=True)
+                        manager_opened=True, kernel_release="6.18.67-test", boot_completed="1")
+            data["manager_startup"].update(directory_error=False, driver_unavailable=False)
+            if result != "unknown":
+                data["manager_startup"]["first_cost_ms"] = 84
             data["manager_startup"].update(first_result=result, saw_failure=result == "failure",
                                            saw_success=result != "unknown")
             lc.write(folder / "guest.json", data)

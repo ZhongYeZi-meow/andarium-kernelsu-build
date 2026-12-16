@@ -74,12 +74,29 @@ extension AppEntry {
                     result["cpu_engine"] = start.engine?.rawValue ?? "unknown"
                     result["android_boot"] = true
                     result["kernel"] = session.androidKernel?.rawValue ?? "unknown"
-                    observationDeadline = ContinuousClock.now + .seconds(180)
                     save("android-booted")
+                    // Verify the running guest independently of the selected bundle.
+                    if let shell = model.driver?.guestShell,
+                       let info = try? await shell.run(
+                           "getprop sys.boot_completed && uname -r && getenforce", limit: .seconds(15)),
+                       info.exitCode == 0 {
+                        let lines = info.text.split(whereSeparator: \.isNewline).map(String.init)
+                        if lines.count == 3 {
+                            result["boot_completed"] = lines[0]
+                            result["kernel_release"] = lines[1]
+                            result["selinux"] = lines[2]
+                        }
+                    }
+                    guard model.bootRun == run, !Task.isCancelled else { save("boot-changed"); return }
+                    observationDeadline = ContinuousClock.now + .seconds(180)
                 }
                 let startup = model.managerStartup ?? ManagerStartupReport()
                 let receipt = model.guest?.root.appInstall
-                if startup.firstResult != .unknown || ContinuousClock.now >= (observationDeadline ?? deadline) {
+                let managerReady = receipt?.installed == true && receipt?.opened == true
+                    && model.guest?.root.appVersionCode == RootRelease.manager.versionCode
+                if startup.firstResult == .failure
+                    || (startup.firstResult == .success && managerReady)
+                    || ContinuousClock.now >= (observationDeadline ?? deadline) {
                     result["manager_receipt"] = receipt?.installed == true
                     result["manager_opened"] = receipt?.opened == true
                     result["manager_version_code"] = model.guest?.root.appVersionCode ?? 0
@@ -87,7 +104,7 @@ extension AppEntry {
                         "first_result": startup.firstResult.rawValue, "log_access": startup.logAccess,
                         "saw_success": startup.sawSuccess, "saw_failure": startup.sawFailure,
                         "bundled_error": startup.bundledError, "fallback_error": startup.fallbackError,
-                    "driver_unavailable": startup.driverUnavailable, "directory_error": startup.directoryError,
+                        "driver_unavailable": startup.driverUnavailable, "directory_error": startup.directoryError,
                     ]
                     if let cost = startup.firstCostMS { observation["first_cost_ms"] = cost }
                     result["manager_startup"] = observation
