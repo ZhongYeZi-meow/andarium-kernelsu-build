@@ -106,7 +106,7 @@ def apply(work: Path, source: Path, output: Path, kprobes: bool = False, kernels
         details = kernelsu_topic.materialize(source, work / "kernelsu",
                     receipt["sources"]["kernelsu"]["commit"], history["upstream_version"])
         git(source, "add", "--", "drivers/kernelsu", "drivers/Kconfig", "drivers/Makefile",
-            "arch/um/os-Darwin/Makefile", "arch/um/os-Darwin/ksu.c")
+            "arch/um/os-Darwin/Makefile", "arch/um/os-Darwin/ksu.c", "kernel/reboot.c")
         git(source, "diff", "--cached", "--check")
         git(source, "commit", "-m", "arm64/um: integrate pinned official KernelSU with UML syscall adapters",
             "-m", "Keep the six-argument syscall ABI and dispatch after ptrace and seccomp. "

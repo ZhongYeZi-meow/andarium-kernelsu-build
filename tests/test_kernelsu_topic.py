@@ -12,6 +12,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import materialize_kernelsu_topic as topic
 
 
+REBOOT = ("#include <linux/uaccess.h>\n"
+          "\t/* We only trust the superuser with rebooting the system. */\n"
+          "\tif (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))\n\t\treturn -EPERM;\n")
+
+
 class KernelSUAdaptation(unittest.TestCase):
     def setUp(self):
         self.fixture = json.loads((ROOT / "tests/fixtures/kernelsu-context.json").read_text())
@@ -32,25 +37,35 @@ class KernelSUAdaptation(unittest.TestCase):
         with self.assertRaises(ValueError):
             topic.adapt(original, 32765)
 
-    def test_supercall_fd_handoff_has_stage_and_address_diagnostics(self):
-        result = topic.adapt(self.original, 32765)
-        source = result["supercall/supercall.c"].decode()
-        for marker in (
-            "registering reboot kprobe",
-            "reboot kprobe registration failed",
-            "reboot kprobe registered symbol=%s site=%pS (%px)",
-            "driver-fd magic matched at %pS (%px)",
-            "driver-fd task-work allocation failed at %pS (%px)",
-            "driver-fd task_work_add failed at %pS (%px)",
-            "driver-fd callback pid=%d output=%px fd=%d",
-            "driver-fd copy_to_user failed pid=%d output=%px",
-            "get_unused_fd_flags failed",
-            "anon_inode_getfile failed",
-        ):
-            with self.subTest(marker=marker):
-                self.assertIn(marker, source)
-        self.assertEqual(source.count("driver-fd magic matched"), 1)
-        self.assertIn("p->addr, p->addr, current->pid", source)
+    def test_builtin_driver_fd_is_single_and_keeps_ioctl_checks(self):
+        source = topic.adapt(self.original, 32765)["supercall/supercall.c"].decode()
+        self.assertNotIn("register_kprobe(", source)
+        self.assertNotIn("task_work_add(", source)
+        self.assertIn("ksu_install_fd_with_permissions(O_CLOEXEC, 0)", source)
+        self.assertIn("return ksu_supercall_handle_ioctl(", source)
+        self.assertIn("in_compat_syscall()", source)
+        self.assertIn("magic1 != KSU_INSTALL_MAGIC1 || magic2 != KSU_INSTALL_MAGIC2", source)
+        self.assertEqual(source.count("fd = ksu_install_fd();"), 1)
+        self.assertIn("if (fd >= 0)\n            ksu_close_fd(fd);", source)
+        self.assertLess(source.index("copy_to_user(arg,"), source.index("driver-fd UML builtin reply"))
+        for marker in ("get_unused_fd_flags failed", "anon_inode_getfile failed",
+                       "driver-fd copy_to_user failed", "driver-fd UML builtin request"):
+            self.assertIn(marker, source)
+
+    def test_reboot_integration_is_builtin_only_and_preserves_linux(self):
+        source = topic.integrate_reboot(REBOOT)
+        self.assertEqual(source.count("\tksu_uml_driver_fd("), 1)
+        self.assertEqual(source.count("#if defined(CONFIG_UML_ARM64) && defined(CONFIG_KSU)"), 2)
+        self.assertTrue(source.endswith(REBOOT[REBOOT.index("\t/* We only"):]))
+        with self.assertRaises(ValueError):
+            topic.integrate_reboot(source)
+        with self.assertRaises(ValueError):
+            topic.integrate_reboot(REBOOT.replace("We only", "We never"))
+
+    def test_reject_unreviewed_driver_changes(self):
+        name = "supercall/supercall.c"
+        with self.assertRaisesRegex(ValueError, "unreviewed upstream driver"):
+            topic.adapt({**self.original, name: self.original[name] + b"\n"}, 32765)
 
     def test_uml_syscall_adapter_logs_initialization_and_hook_sites(self):
         source = (topic.PAYLOAD / "kernel/hook/uml/syscall_hook.c").read_text()
@@ -69,7 +84,8 @@ class KernelSUAdaptation(unittest.TestCase):
             source = Path(temporary)
             for name, text in (("drivers/Kconfig", "wrong context\n"),
                                ("drivers/Makefile", "obj-y += base/\n"),
-                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n")):
+                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n"),
+                               ("kernel/reboot.c", REBOOT)):
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
@@ -83,7 +99,8 @@ class KernelSUAdaptation(unittest.TestCase):
             source = Path(temporary)
             for name, text in (("drivers/Kconfig", 'menu "Drivers"\n\nendmenu\n'),
                                ("drivers/Makefile", "obj-y += base/\n"),
-                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n")):
+                               ("arch/um/os-Darwin/Makefile", "USER_OBJS += kprobes.o\n"),
+                               ("kernel/reboot.c", REBOOT)):
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
@@ -93,6 +110,9 @@ class KernelSUAdaptation(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((source / topic.DEST / name).read_bytes()).hexdigest(), digest)
             self.assertEqual(receipt["runtime_execution"], "not-run")
             self.assertTrue((source / "arch/um/os-Darwin/ksu.c").is_file())
+            reboot = (source / "kernel/reboot.c").read_bytes()
+            self.assertEqual(hashlib.sha256(reboot).hexdigest(), receipt["reboot_sha256"])
+            self.assertEqual(reboot.decode(), topic.integrate_reboot(REBOOT))
 
 
 if __name__ == "__main__":

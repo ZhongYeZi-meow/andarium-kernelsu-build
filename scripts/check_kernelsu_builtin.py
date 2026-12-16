@@ -10,7 +10,7 @@ import struct
 
 from check_module_backend import Elf
 
-REQUIRED = ("kernelsu_init", "ksu_supercalls_init", "ksu_handle_execveat_sucompat",
+REQUIRED = ("kernelsu_init", "ksu_supercalls_init", "ksu_uml_driver_fd", "ksu_handle_execveat_sucompat",
             "ksu_register_syscall_hook", "ksu_uml_syscall", "ksu_patch_text", "os_ksu_patch",
             "ksu_preinit_init", "ksu_throne_tracker_init", "ksu_allowlist_init",
             "escape_with_root_profile", "apply_kernelsu_rules")
@@ -58,6 +58,8 @@ def audit(work: Path, volume: Path):
     topic = receipt["kernelsu_topic"]
     require(topic["applied"] and topic["fresh_replay_verification"] == "passed", "unverified KernelSU topic")
     require(topic["commit"] == receipt["sources"]["kernelsu"]["commit"], "KernelSU pin mismatch")
+    require(hashlib.sha256((source / "kernel/reboot.c").read_bytes()).hexdigest() == topic["reboot_sha256"],
+            "UML driver fd call site changed after replay")
     for name, digest in topic["integrated_files_sha256"].items():
         require(hashlib.sha256((source / "drivers/kernelsu" / name).read_bytes()).hexdigest() == digest,
                 "integrated KernelSU source changed: " + name)

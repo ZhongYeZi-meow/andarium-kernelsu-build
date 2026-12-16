@@ -127,9 +127,16 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
                     (unsigned long)(c), (unsigned long)(d), (unsigned long)(e), (unsigned long)(f))
 #else
 ''' + native + "#endif\n\n" + result["include/util.h"][end:]
-    # The fd handoff is the first KernelSU kernel/userspace boundary used by
-    # ksud. Preserve the pinned implementation, but distinguish each failure
-    # edge: probe hit, deferred work, fd creation and userspace writeback.
+    # Built-in Darwin UML can use the regular syscall context. Keep the
+    # official normal (non-su) fd, ioctl permissions, and CLOEXEC semantics.
+    # No runtime change to executable memory is needed for this handoff.
+    driver = "supercall/supercall.c"
+    if hashlib.sha256(original[driver]).hexdigest() != (
+            "5f2ae1acc6c050838b130fd108dd8ad20150b5fee04246ae7367e14b9e6ff108"):
+        raise ValueError("unreviewed upstream driver fd implementation")
+    edit(driver, "#include <linux/kprobes.h>\n", "#include <linux/compat.h>\n")
+    edit(driver, "#include <linux/task_work.h>\n", "")
+    edit(driver, "struct ksu_install_fd_tw {\n    struct callback_head cb;\n    int __user *outp;\n};\n\n", "")
     edit("supercall/supercall.c",
          '    if (!context)\n        return -ENOMEM;\n',
          '    if (!context) {\n'
@@ -145,81 +152,55 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
          '        pr_err("ksu_install_fd: failed to create anon inode file\\n");\n',
          '        pr_err("anon_inode_getfile failed pid=%d name=%s: %ld\\n",\n'
          '               current->pid, name, PTR_ERR(filp));\n')
-    edit("supercall/supercall.c", '''    int fd = ksu_install_fd();
+    # The hash above binds the entire replaced callback/registration tail.
+    result[driver] = result[driver][:result[driver].index("static void ksu_install_fd_tw_func(")] + r'''/* Called only by the built-in UML guest after normal syscall entry checks.
+ * This delivers a control fd only. The official ioctl dispatcher checks
+ * permissions separately for every operation.
+ */
+static bool uml_fd_ready;
 
-    pr_info("[%d] install ksu fd: %d\\n", current->pid, fd);
-    if (copy_to_user(tw->outp, &fd, sizeof(fd))) {
-        pr_err("install ksu fd reply err\\n");
-        ksu_close_fd(fd);
+void ksu_uml_driver_fd(int magic1, int magic2, unsigned int cmd, void __user *arg);
+
+void ksu_uml_driver_fd(int magic1, int magic2, unsigned int cmd, void __user *arg)
+{
+    int fd;
+    unsigned long uncopied;
+
+    if (magic1 != KSU_INSTALL_MAGIC1 || magic2 != KSU_INSTALL_MAGIC2 || cmd != 0 ||
+        in_compat_syscall() || !READ_ONCE(uml_fd_ready))
+        return;
+
+    if (!access_ok(arg, sizeof(fd)) || !arg) {
+        pr_err_ratelimited("driver-fd invalid output pid=%d\n", current->pid);
+        return;
     }
-''', '''    unsigned long not_copied;
-    int fd = ksu_install_fd();
 
-    pr_info("driver-fd callback pid=%d output=%px fd=%d\\n",
-            current->pid, tw->outp, fd);
-    not_copied = copy_to_user(tw->outp, &fd, sizeof(fd));
-    if (not_copied) {
-        pr_err("driver-fd copy_to_user failed pid=%d output=%px uncopied=%lu\\n",
-               current->pid, tw->outp, not_copied);
-        ksu_close_fd(fd);
+    pr_info_ratelimited("driver-fd UML builtin request pid=%d\n", current->pid);
+    fd = ksu_install_fd();
+    uncopied = copy_to_user(arg, &fd, sizeof(fd));
+    if (uncopied) {
+        if (fd >= 0)
+            ksu_close_fd(fd);
+        pr_err_ratelimited("driver-fd copy_to_user failed pid=%d uncopied=%lu\n",
+                           current->pid, uncopied);
+        return;
     }
-''')
-    edit("supercall/supercall.c", '''    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {
-        struct ksu_install_fd_tw *tw;
-        unsigned long arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
+    pr_info_ratelimited("driver-fd UML builtin reply pid=%d fd=%d\n", current->pid, fd);
+}
 
-        tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
-        if (!tw)
-            return 0;
+void __init ksu_supercalls_init(void)
+{
+    ksu_supercall_dump_commands();
+    WRITE_ONCE(uml_fd_ready, true);
+    pr_info("driver-fd UML builtin ready\n");
+}
 
-        tw->outp = (int __user *)arg4;
-        tw->cb.func = ksu_install_fd_tw_func;
-
-        if (task_work_add(current, &tw->cb, TWA_RESUME)) {
-            kfree(tw);
-            pr_warn("install fd add task_work failed\\n");
-        }
-    }
-''', '''    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {
-        struct ksu_install_fd_tw *tw;
-        unsigned long arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
-        int error;
-
-        pr_info("driver-fd magic matched at %pS (%px), pid=%d output=%px\\n",
-                p->addr, p->addr, current->pid, (void __user *)arg4);
-        tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
-        if (!tw) {
-            pr_err("driver-fd task-work allocation failed at %pS (%px), pid=%d\\n",
-                   p->addr, p->addr, current->pid);
-            return 0;
-        }
-
-        tw->outp = (int __user *)arg4;
-        tw->cb.func = ksu_install_fd_tw_func;
-
-        error = task_work_add(current, &tw->cb, TWA_RESUME);
-        if (error) {
-            pr_err("driver-fd task_work_add failed at %pS (%px), pid=%d output=%px: %d\\n",
-                   p->addr, p->addr, current->pid, tw->outp, error);
-            kfree(tw);
-        } else {
-            pr_info("driver-fd task work queued pid=%d output=%px\\n",
-                    current->pid, tw->outp);
-        }
-    }
-''')
-    edit("supercall/supercall.c",
-         '    rc = register_kprobe(&reboot_kp);\n',
-         '    pr_info("registering reboot kprobe for %s\\n", REBOOT_SYMBOL);\n'
-         '    rc = register_kprobe(&reboot_kp);\n')
-    edit("supercall/supercall.c",
-         '        pr_err("reboot kprobe failed: %d\\n", rc);\n',
-         '        pr_err("reboot kprobe registration failed symbol=%s: %d\\n",\n'
-         '               REBOOT_SYMBOL, rc);\n')
-    edit("supercall/supercall.c",
-         '        pr_info("reboot kprobe registered successfully\\n");\n',
-         '        pr_info("reboot kprobe registered symbol=%s site=%pS (%px)\\n",\n'
-         '                REBOOT_SYMBOL, reboot_kp.addr, reboot_kp.addr);\n')
+void __exit ksu_supercalls_exit(void)
+{
+    WRITE_ONCE(uml_fd_ready, false);
+    ksu_supercall_cleanup_state();
+}
+'''
     # UML's shared include directory also owns arch.h. Qualify the KernelSU
     # header so upstream include spelling cannot select the unrelated one.
     for name in result:
@@ -239,6 +220,23 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
     return {name: text.encode() for name, text in result.items()}
 
 
+def integrate_reboot(source: str) -> str:
+    """Preserve Linux reboot checks and return values for all calls."""
+    name = "kernel/reboot.c"
+    anchor = "#include <linux/uaccess.h>\n"
+    proto = ("#if defined(CONFIG_UML_ARM64) && defined(CONFIG_KSU)\n"
+             "void ksu_uml_driver_fd(int magic1, int magic2, unsigned int cmd, void __user *arg);\n"
+             "#endif\n")
+    if "ksu_uml_driver_fd" in source:
+        raise ValueError("duplicate UML driver fd integration")
+    source = replace_once(source, anchor, anchor + "\n" + proto, name)
+    check = "\t/* We only trust the superuser with rebooting the system. */\n"
+    call = ("#if defined(CONFIG_UML_ARM64) && defined(CONFIG_KSU)\n"
+            "\tksu_uml_driver_fd(magic1, magic2, cmd, arg);\n"
+            "#endif\n\n")
+    return replace_once(source, check, call + check, name)
+
+
 def materialize(source: Path, official: Path, pin: str, version: int) -> dict:
     original = official_files(official, pin)
     modified = adapt(original, version)
@@ -246,7 +244,7 @@ def materialize(source: Path, official: Path, pin: str, version: int) -> dict:
     if target.exists() or target.is_symlink():
         raise ValueError("refusing to replace an existing KernelSU tree")
     contexts = {}
-    for name in ("drivers/Kconfig", "drivers/Makefile", "arch/um/os-Darwin/Makefile"):
+    for name in ("drivers/Kconfig", "drivers/Makefile", "arch/um/os-Darwin/Makefile", "kernel/reboot.c"):
         path = source / name
         if not path.is_file() or path.is_symlink():
             raise ValueError("invalid Linux input: " + name)
@@ -257,6 +255,7 @@ def materialize(source: Path, official: Path, pin: str, version: int) -> dict:
     contexts["arch/um/os-Darwin/Makefile"] = replace_once(contexts["arch/um/os-Darwin/Makefile"],
         "USER_OBJS += kprobes.o\n", "USER_OBJS += kprobes.o ksu.o\nobj-$(CONFIG_KSU) += ksu.o\n",
         "arch/um/os-Darwin/Makefile")
+    contexts["kernel/reboot.c"] = integrate_reboot(contexts["kernel/reboot.c"])
     host = source / "arch/um/os-Darwin/ksu.c"
     if host.exists() or host.is_symlink():
         raise ValueError("refusing to overwrite host source")
@@ -272,4 +271,5 @@ def materialize(source: Path, official: Path, pin: str, version: int) -> dict:
             "upstream_version": version, "integration": "builtin-with-reviewed-UML-adaptation",
             "upstream_files_sha256": {n: hashlib.sha256(d).hexdigest() for n, d in original.items()},
             "integrated_files_sha256": {n: hashlib.sha256(d).hexdigest() for n, d in modified.items()},
+            "reboot_sha256": hashlib.sha256(contexts["kernel/reboot.c"].encode()).hexdigest(),
             "changed_paths": changed, "runtime_execution": "not-run"}

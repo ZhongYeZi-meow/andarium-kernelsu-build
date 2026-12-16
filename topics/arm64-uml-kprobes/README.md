@@ -34,20 +34,14 @@ observing a probe does not perturb its timing.
 
 The built-in KernelSU UML adapter reports when its syscall table is ready and
 when each direct/routed hook is installed or rejected, including syscall number,
-table slot, handler symbol/address, and error. The supercall adaptation traces
-the driver-FD path only: reboot-kprobe registration, matching install magic,
-task-work queue/allocation, fd creation, and writeback to the caller's output
-pointer. Thus a kernel log can distinguish “the reboot probe never registered/
-The stages are:
+table slot, handler symbol/address, and error. The built-in arm64 UML kernel now delivers
+the ordinary KernelSU control fd in syscall context. It no longer depends on
+a reboot breakpoint or deferred task work. The original ioctl permissions,
+close-on-exec flag and Linux reboot checks remain in place. Other probes
+still use the Darwin backend.
 
-- reboot-probe registration or BRK arming failed;
-- the install-magic request did not reach the pre-handler;
-- deferred task-work allocation/queueing failed;
-- fd creation failed; or
-- the fd could not be copied back to the caller.
-
-All these messages use kernel `printk` levels (`pr_info`, `pr_err`, or
-rate-limited warnings/errors). If an Android bugreport includes its `KERNEL LOG`
-section, filter for `KernelSU:` and `UML kprobe:`. A missing marker alone is not
-proof of a specific failure unless that report's kernel-log section is present
-and covers the corresponding boot/request time.
+In a guest bugreport, match the rate-limited "driver-fd UML builtin request"
+and "driver-fd UML builtin reply" lines by PID. A nonnegative reply follows
+a complete userspace write. An installation message alone only records fd
+allocation in that process. A failed copy closes a valid newly installed fd.
+A missing line can also reflect rate limiting or the retained log window.
