@@ -25,6 +25,8 @@ HEADER = r'''
 #define mutex_unlock(p) ((void)(p))
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v)=(x))
+#define pr_info(...) ((void)0)
+#define pr_err_ratelimited(...) ((void)0)
 #define pr_err(...) fprintf(stderr, __VA_ARGS__)
 #define panic(...) abort()
 struct pt_regs { unsigned long gp[32]; long nr; };
@@ -114,7 +116,7 @@ class Syscalls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "kernel.h").write_text(HEADER)
-            for name in ("linux/compat.h", "linux/mutex.h", "linux/sched.h",
+            for name in ("linux/compat.h", "linux/printk.h", "linux/mutex.h", "linux/sched.h",
                          "linux/string.h", "asm/ptrace.h", "asm/syscall.h", "asm/unistd.h",
                          "hook/syscall_hook.h", "hook/patch_memory.h"):
                 path = root / name
