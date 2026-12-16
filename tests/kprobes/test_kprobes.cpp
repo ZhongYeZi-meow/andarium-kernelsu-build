@@ -291,6 +291,53 @@ void per_cpu_and_return()
 	CHECK(return_count == 1 && test_preempt[0] == 0);
 	reset_test_state();
 }
+
+void diagnostics()
+{
+	reset_test_state();
+	CHECK(arch_init_kprobes() == 0);
+	CHECK(test_log_count == 1 && std::strcmp(test_log_level, "info") == 0);
+	CHECK(std::strstr(test_log_format, "Darwin arm64 backend initialized") != nullptr);
+
+	clear_test_logs();
+	std::uint32_t text[1] = {0x00000000};
+	symbol_begin = text; symbol_words = 1;
+	kprobe p{}; p.addr = text;
+	CHECK(arch_prepare_kprobe(&p) == -EINVAL);
+	CHECK(test_log_count == 1 && std::strcmp(test_log_level, "warn") == 0);
+	CHECK(std::strstr(test_log_format, "instruction at %pS (%px)") != nullptr);
+	CHECK(std::strstr(test_log_format, "opcode=%08x") != nullptr);
+
+	text[0] = 0x91000400;
+	deny_slot = -ENOMEM;
+	CHECK(arch_prepare_kprobe(&p) == -ENOMEM);
+	CHECK(test_log_count == 2 && std::strcmp(test_log_level, "err") == 0);
+	CHECK(std::strstr(test_log_format, "XOL alloc failed at %pS (%px)") != nullptr);
+	deny_slot = 0;
+	clear_test_logs();
+	CHECK(arch_prepare_kprobe(&p) == 0);
+	clear_test_logs();
+	deny_patch = -EPERM;
+	CHECK(arch_arm_kprobe(&p) == -EPERM);
+	CHECK(test_log_count == 1 && std::strcmp(test_log_level, "err") == 0);
+	CHECK(std::strstr(test_log_format, "BRK arm failed at %pS (%px)") != nullptr);
+	CHECK(std::strstr(test_log_format, ": %d") != nullptr);
+	deny_patch = 0;
+	clear_test_logs();
+	CHECK(arch_arm_kprobe(&p) == 0);
+	probes[0] = &p;
+	uml_pt_regs regs{};
+	UPT_IP(&regs) = reinterpret_cast<unsigned long>(text);
+	int irq = 1;
+	CHECK(uml_kprobe_handle(&regs, UML_KPROBE_TRAP, &irq) == UML_KPROBE_HANDLED);
+	CHECK(test_log_count == 0); // never print from the probe-hit hot path
+	UPT_IP(&regs) += 4;
+	CHECK(uml_kprobe_handle(&regs, UML_KPROBE_TRAP, &irq) == UML_KPROBE_HANDLED);
+	CHECK(test_log_count == 0);
+	CHECK(arch_disarm_kprobe(&p) == 0);
+	arch_remove_kprobe(&p);
+	reset_test_state();
+}
 }
 
 int main()
@@ -300,5 +347,6 @@ int main()
 	states();
 	reentry_and_faults();
 	per_cpu_and_return();
+	diagnostics();
 	std::printf("PASS: %u assertions; actual decoder and kernel state backend; host/kernel services doubled\n", checks);
 }

@@ -29,4 +29,8 @@ extern unsigned live_slots;
 extern kretprobe_instance return_instance;
 extern unsigned return_count;
 extern unsigned long return_increment;
+extern unsigned test_log_count;
+extern char test_log_level[8];
+extern char test_log_format[256];
+void clear_test_logs();
 void reset_test_state();

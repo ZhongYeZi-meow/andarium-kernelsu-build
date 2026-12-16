@@ -127,6 +127,99 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
                     (unsigned long)(c), (unsigned long)(d), (unsigned long)(e), (unsigned long)(f))
 #else
 ''' + native + "#endif\n\n" + result["include/util.h"][end:]
+    # The fd handoff is the first KernelSU kernel/userspace boundary used by
+    # ksud. Preserve the pinned implementation, but distinguish each failure
+    # edge: probe hit, deferred work, fd creation and userspace writeback.
+    edit("supercall/supercall.c",
+         '    if (!context)\n        return -ENOMEM;\n',
+         '    if (!context) {\n'
+         '        pr_err("KernelSU: driver-fd context allocation failed pid=%d: %d\\n",\n'
+         '               current->pid, -ENOMEM);\n'
+         '        return -ENOMEM;\n'
+         '    }\n')
+    edit("supercall/supercall.c",
+         '        pr_err("ksu_install_fd: failed to get unused fd\\n");\n',
+         '        pr_err("KernelSU: get_unused_fd_flags failed pid=%d flags=%x: %d\\n",\n'
+         '               current->pid, fd_flags, fd);\n')
+    edit("supercall/supercall.c",
+         '        pr_err("ksu_install_fd: failed to create anon inode file\\n");\n',
+         '        pr_err("KernelSU: anon_inode_getfile failed pid=%d name=%s: %ld\\n",\n'
+         '               current->pid, name, PTR_ERR(filp));\n')
+    edit("supercall/supercall.c", '''    int fd = ksu_install_fd();
+
+    pr_info("[%d] install ksu fd: %d\\n", current->pid, fd);
+    if (copy_to_user(tw->outp, &fd, sizeof(fd))) {
+        pr_err("install ksu fd reply err\\n");
+        ksu_close_fd(fd);
+    }
+''', '''    unsigned long not_copied;
+    int fd = ksu_install_fd();
+
+    pr_info("KernelSU: driver-fd callback pid=%d output=%px fd=%d\\n",
+            current->pid, tw->outp, fd);
+    not_copied = copy_to_user(tw->outp, &fd, sizeof(fd));
+    if (not_copied) {
+        pr_err("KernelSU: driver-fd copy_to_user failed pid=%d output=%px uncopied=%lu\\n",
+               current->pid, tw->outp, not_copied);
+        ksu_close_fd(fd);
+    }
+''')
+    edit("supercall/supercall.c", '''    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {
+        struct ksu_install_fd_tw *tw;
+        unsigned long arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
+
+        tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
+        if (!tw)
+            return 0;
+
+        tw->outp = (int __user *)arg4;
+        tw->cb.func = ksu_install_fd_tw_func;
+
+        if (task_work_add(current, &tw->cb, TWA_RESUME)) {
+            kfree(tw);
+            pr_warn("install fd add task_work failed\\n");
+        }
+    }
+''', '''    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {
+        struct ksu_install_fd_tw *tw;
+        unsigned long arg4 = (unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);
+        int error;
+
+        pr_info("KernelSU: driver-fd magic matched at %pS (%px), pid=%d output=%px\\n",
+                p->addr, p->addr, current->pid, (void __user *)arg4);
+        tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
+        if (!tw) {
+            pr_err("KernelSU: driver-fd task-work allocation failed at %pS (%px), pid=%d\\n",
+                   p->addr, p->addr, current->pid);
+            return 0;
+        }
+
+        tw->outp = (int __user *)arg4;
+        tw->cb.func = ksu_install_fd_tw_func;
+
+        error = task_work_add(current, &tw->cb, TWA_RESUME);
+        if (error) {
+            pr_err("KernelSU: driver-fd task_work_add failed at %pS (%px), pid=%d output=%px: %d\\n",
+                   p->addr, p->addr, current->pid, tw->outp, error);
+            kfree(tw);
+        } else {
+            pr_info("KernelSU: driver-fd task work queued pid=%d output=%px\\n",
+                    current->pid, tw->outp);
+        }
+    }
+''')
+    edit("supercall/supercall.c",
+         '    rc = register_kprobe(&reboot_kp);\n',
+         '    pr_info("KernelSU: registering reboot kprobe for %s\\n", REBOOT_SYMBOL);\n'
+         '    rc = register_kprobe(&reboot_kp);\n')
+    edit("supercall/supercall.c",
+         '        pr_err("reboot kprobe failed: %d\\n", rc);\n',
+         '        pr_err("KernelSU: reboot kprobe registration failed symbol=%s: %d\\n",\n'
+         '               REBOOT_SYMBOL, rc);\n')
+    edit("supercall/supercall.c",
+         '        pr_info("reboot kprobe registered successfully\\n");\n',
+         '        pr_info("KernelSU: reboot kprobe registered symbol=%s site=%pS (%px)\\n",\n'
+         '                REBOOT_SYMBOL, reboot_kp.addr, reboot_kp.addr);\n')
     # UML's shared include directory also owns arch.h. Qualify the KernelSU
     # header so upstream include spelling cannot select the unrelated one.
     for name in result:

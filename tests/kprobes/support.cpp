@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "support.hpp"
-#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 
 static_assert(sizeof(unsigned long) == 8, "This harness exercises the LP64 A64 ABI");
@@ -18,6 +18,9 @@ unsigned live_slots;
 kretprobe_instance return_instance;
 unsigned return_count;
 unsigned long return_increment;
+unsigned test_log_count;
+char test_log_level[8];
+char test_log_format[256];
 static int logical_irqs = 1;
 extern "C" int um_get_signals(void) { return logical_irqs; }
 extern "C" int um_set_signals(int enabled)
@@ -31,6 +34,18 @@ extern "C" void panic(const char *format, ...)
 {
 	std::fputs(format, stderr);
 	std::abort();
+}
+extern "C" void test_log_emit(const char *level, const char *format, ...)
+{
+	++test_log_count;
+	std::snprintf(test_log_level, sizeof(test_log_level), "%s", level);
+	std::snprintf(test_log_format, sizeof(test_log_format), "%s", format);
+}
+void clear_test_logs()
+{
+	test_log_count = 0;
+	test_log_level[0] = '\0';
+	test_log_format[0] = '\0';
 }
 extern "C" void os_dump_core(void) { std::abort(); }
 extern "C" int stop_machine_cpuslocked(int (*fn)(void *), void *arg, const void *)
@@ -112,6 +127,7 @@ void reset_test_state()
 	test_cpu = 0;
 	deny_lookup = deny_extable = false;
 	deny_patch = deny_slot = 0;
+	clear_test_logs();
 	return_increment = return_count = 0;
 	return_instance = {};
 }

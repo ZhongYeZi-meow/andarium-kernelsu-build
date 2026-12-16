@@ -3,6 +3,7 @@
 #include <linux/compat.h>
 #include <linux/errno.h>
 #include <linux/mutex.h>
+#include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/string.h>
 #include <asm/ptrace.h>
@@ -22,8 +23,11 @@ int ksu_dispatcher_nr = -1;
 long ksu_uml_syscall(unsigned int nr, unsigned long a, unsigned long b,
                     unsigned long c, unsigned long d, unsigned long e, unsigned long f)
 {
-    if (nr >= __NR_syscalls)
+    if (nr >= __NR_syscalls) {
+        pr_err_ratelimited("KernelSU: UML syscall number %u outside table (count=%d)\n",
+                           nr, __NR_syscalls);
         return -ENOSYS;
+    }
     return (ready ? originals[nr] : sys_call_table[nr])(a, b, c, d, e, f);
 }
 
@@ -89,11 +93,16 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
 {
     int error;
 
-    if (!ready || nr < 0 || nr >= __NR_syscalls || !entries[nr] || !fn)
+    if (!ready || nr < 0 || nr >= __NR_syscalls || !entries[nr] || !fn) {
+        pr_err_ratelimited("KernelSU: UML direct hook rejected nr=%d ready=%d handler=%pS (%px)\n",
+                           nr, ready, (void *)fn, (void *)fn);
         return;
+    }
     mutex_lock(&hook_lock);
     if (direct_hooks[nr]) {
-        pr_err("KernelSU: UML syscall %d already has a direct hook\n", nr);
+        pr_err_ratelimited("KernelSU: UML syscall %d at %px already has a direct hook (%pS / %px)\n",
+                           nr, &sys_call_table[nr], (void *)direct_hooks[nr],
+                           (void *)direct_hooks[nr]);
         goto out;
     }
     if (old)
@@ -102,7 +111,11 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
     error = patch_entry(nr, true);
     if (error) {
         WRITE_ONCE(direct_hooks[nr], NULL);
-        pr_err("KernelSU: UML syscall %d patch failed: %d\n", nr, error);
+        pr_err_ratelimited("KernelSU: UML direct hook patch failed nr=%d slot=%px handler=%pS (%px): %d\n",
+                           nr, &sys_call_table[nr], (void *)fn, (void *)fn, error);
+    } else {
+        pr_info("KernelSU: UML direct hook installed nr=%d slot=%px handler=%pS (%px)\n",
+                nr, &sys_call_table[nr], (void *)fn, (void *)fn);
     }
 out:
     mutex_unlock(&hook_lock);
@@ -117,8 +130,11 @@ void ksu_syscall_table_unhook(int nr)
     mutex_lock(&hook_lock);
     if (!routed_hooks[nr])
         error = patch_entry(nr, false);
-    if (error)
+    if (error) {
+        pr_err("KernelSU: UML direct hook restore failed nr=%d slot=%px: %d\n",
+               nr, &sys_call_table[nr], error);
         panic("KernelSU: cannot restore UML syscall %d: %d", nr, error);
+    }
     WRITE_ONCE(direct_hooks[nr], NULL);
     mutex_unlock(&hook_lock);
 }
@@ -127,8 +143,11 @@ int ksu_register_syscall_hook(int nr, ksu_syscall_hook_fn fn)
 {
     int error;
 
-    if (!ready || nr < 0 || nr >= __NR_syscalls || !entries[nr] || !fn)
+    if (!ready || nr < 0 || nr >= __NR_syscalls || !entries[nr] || !fn) {
+        pr_err_ratelimited("KernelSU: UML routed hook rejected nr=%d ready=%d handler=%pS (%px)\n",
+                           nr, ready, (void *)fn, (void *)fn);
         return -EINVAL;
+    }
     mutex_lock(&hook_lock);
     if (routed_hooks[nr]) {
         error = -EEXIST;
@@ -139,6 +158,13 @@ int ksu_register_syscall_hook(int nr, ksu_syscall_hook_fn fn)
             WRITE_ONCE(routed_hooks[nr], NULL);
     }
     mutex_unlock(&hook_lock);
+    if (error) {
+        pr_err_ratelimited("KernelSU: UML routed hook failed nr=%d slot=%px handler=%pS (%px): %d\n",
+                           nr, &sys_call_table[nr], (void *)fn, (void *)fn, error);
+    } else {
+        pr_info("KernelSU: UML routed hook installed nr=%d slot=%px handler=%pS (%px)\n",
+                nr, &sys_call_table[nr], (void *)fn, (void *)fn);
+    }
     return error;
 }
 
@@ -151,8 +177,11 @@ void ksu_unregister_syscall_hook(int nr)
     mutex_lock(&hook_lock);
     if (!direct_hooks[nr])
         error = patch_entry(nr, false);
-    if (error)
+    if (error) {
+        pr_err("KernelSU: UML routed hook restore failed nr=%d slot=%px: %d\n",
+               nr, &sys_call_table[nr], error);
         panic("KernelSU: cannot restore UML syscall %d: %d", nr, error);
+    }
     WRITE_ONCE(routed_hooks[nr], NULL);
     mutex_unlock(&hook_lock);
 }
@@ -166,6 +195,8 @@ void __init ksu_syscall_hook_init(void)
 {
     memcpy(originals, sys_call_table, sizeof(originals));
     ready = true;
+    pr_info("KernelSU: UML syscall adapter ready; syscall_count=%d, table=%px\n",
+            __NR_syscalls, sys_call_table);
 }
 
 void __exit ksu_syscall_hook_exit(void)

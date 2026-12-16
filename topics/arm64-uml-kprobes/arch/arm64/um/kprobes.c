@@ -7,6 +7,7 @@
 #include <linux/extable.h>
 #include <linux/kallsyms.h>
 #include <linux/kprobes.h>
+#include <linux/printk.h>
 #include <linux/preempt.h>
 #include <linux/stop_machine.h>
 #include <linux/string.h>
@@ -81,11 +82,17 @@ int __kprobes arch_prepare_kprobe(struct kprobe *p)
 	u32 *scan;
 
 	memset(&p->ainsn, 0, sizeof(p->ainsn));
-	if ((addr & 3) || search_exception_tables(addr))
+	if ((addr & 3) || search_exception_tables(addr)) {
+		pr_warn_ratelimited("UML kprobe: reject unaligned/exception site %pS (%px)\n",
+				    p->addr, p->addr);
 		return -EINVAL;
+	}
 	if (!kallsyms_lookup_size_offset(addr, &size, &offset) || (offset & 3) ||
-	    !size || offset >= size)
+	    !size || offset >= size) {
+		pr_warn_ratelimited("UML kprobe: reject site with invalid symbol range %pS (%px)\n",
+				    p->addr, p->addr);
 		return -EINVAL;
+	}
 
 	/* A BRK destroys the exclusive monitor. Linear prefix matching cannot
 	 * prove a site safe across branches (including backward loop edges).
@@ -93,26 +100,48 @@ int __kprobes arch_prepare_kprobe(struct kprobe *p)
 	 * an exclusive/ordered access. Bound the entire scan, never a prefix.
 	 */
 	if (offset) {
-		if ((size & 3) || size / 4 > 4096)
+		if ((size & 3) || size / 4 > 4096) {
+			pr_warn_ratelimited("UML kprobe: reject malformed symbol %pS (%px), size=%lu offset=%lu\n",
+					    p->addr, p->addr, size, offset);
 			return -EINVAL;
+		}
 		scan = p->addr - offset / 4;
-		for (index = 0; index < size / 4; index++)
-			if (uml_probe_exclusive(READ_ONCE(scan[index])))
+		for (index = 0; index < size / 4; index++) {
+			if (uml_probe_exclusive(READ_ONCE(scan[index]))) {
+				pr_warn_ratelimited("UML kprobe: reject %pS (%px); exclusive op at %pS (%px)\n",
+						    p->addr, p->addr, &scan[index],
+						    &scan[index]);
 				return -EINVAL;
+			}
+		}
 	}
 	p->opcode = READ_ONCE(*p->addr);
 	kind = uml_probe_decode(p->opcode);
-	if (kind == UML_INSN_REJECT)
+	if (kind == UML_INSN_REJECT) {
+		pr_warn_ratelimited("UML kprobe: reject instruction at %pS (%px), opcode=%08x\n",
+				    p->addr, p->addr, p->opcode);
 		return -EINVAL;
+	}
 	p->ainsn.kind = kind;
-	if (kind == UML_INSN_XOL)
-		return os_kprobe_slot_alloc(p->opcode, &p->ainsn.slot);
+	if (kind == UML_INSN_XOL) {
+		int error = os_kprobe_slot_alloc(p->opcode, &p->ainsn.slot);
+
+		if (error)
+			pr_err_ratelimited("UML kprobe: XOL alloc failed at %pS (%px), opcode=%08x: %d\n",
+					   p->addr, p->addr, p->opcode, error);
+		return error;
+	}
 	return 0;
 }
 
 int __kprobes arch_arm_kprobe(struct kprobe *p)
 {
-	return patch_text(p, p->opcode, UML_BRK_KPROBE);
+	int error = patch_text(p, p->opcode, UML_BRK_KPROBE);
+
+	if (error)
+		pr_err_ratelimited("UML kprobe: BRK arm failed at %pS (%px), expected=%08x: %d\n",
+				   p->addr, p->addr, p->opcode, error);
+	return error;
 }
 
 int __kprobes arch_disarm_kprobe(struct kprobe *p)
@@ -122,8 +151,11 @@ int __kprobes arch_disarm_kprobe(struct kprobe *p)
 	/* unregister_kprobe is void: its caller may immediately free p. Never
 	 * leave an installed BRK pointing at a freed descriptor on host failure.
 	 */
-	if (error)
+	if (error) {
+		pr_err_ratelimited("UML kprobe: BRK disarm failed at %pS (%px), replacement=%08x: %d\n",
+				   p->addr, p->addr, p->opcode, error);
 		panic("UML kprobe: cannot disarm %px: %d", p->addr, error);
+	}
 	return 0;
 }
 
@@ -298,5 +330,6 @@ int __kprobes arch_trampoline_kprobe(struct kprobe *p)
 
 int __init arch_init_kprobes(void)
 {
+	pr_info("UML kprobe: Darwin arm64 backend initialized\n");
 	return 0;
 }

@@ -22,3 +22,31 @@ topic and invokes Kernarium's canonical generators for both maintained slices.
 `tests/kprobes` builds these actual sources against a small test kernel interface;
 its Darwin lane additionally executes real A64 BRKs and the host signal/memory
 backend. Neither lane substitutes for booting the finished UML kernel.
+
+## Runtime diagnostics
+
+The backend emits one initialization line and rate-limited diagnostics for
+rejected sites, XOL allocation failures, and BRK arm/disarm failures. Site
+messages include the resolved symbol (`%pS`), exact runtime address (`%px`),
+opcode or expected replacement, and errno. It deliberately does not print on
+every probe hit, so observing a probe does not perturb its timing.
+
+The built-in KernelSU UML adapter reports when its syscall table is ready and
+when each direct/routed hook is installed or rejected, including syscall number,
+table slot, handler symbol/address, and error. The supercall adaptation traces
+the driver-FD path only: reboot-kprobe registration, matching install magic,
+task-work queue/allocation, fd creation, and writeback to the caller's output
+pointer. Thus a kernel log can distinguish “the reboot probe never registered/
+The stages are:
+
+- reboot-probe registration or BRK arming failed;
+- the install-magic request did not reach the pre-handler;
+- deferred task-work allocation/queueing failed;
+- fd creation failed; or
+- the fd could not be copied back to the caller.
+
+All these messages use kernel `printk` levels (`pr_info`, `pr_err`, or
+rate-limited warnings/errors). If an Android bugreport includes its `KERNEL LOG`
+section, filter for `KernelSU:` and `UML kprobe:`. A missing marker alone is not
+proof of a specific failure unless that report's kernel-log section is present
+and covers the corresponding boot/request time.
