@@ -26,6 +26,7 @@ HEADER = r'''
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v)=(x))
 #define pr_info(...) ((void)0)
+#define pr_debug(...) ((void)0)
 #define pr_err_ratelimited(...) ((void)0)
 #define pr_err(...) fprintf(stderr, __VA_ARGS__)
 #define panic(...) abort()
