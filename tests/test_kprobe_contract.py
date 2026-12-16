@@ -13,6 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_kprobe_backend import FUNCTIONS, audit
 from check_module_backend import audit as module_audit
+from check_kernelsu_builtin import check_loader
 from report import collect, kprobe_test_results
 from prepare_sources import ROOT
 
@@ -190,6 +191,57 @@ class KprobeReport(unittest.TestCase):
         self.assertEqual(self.result()["compilation"], "passed")
         self.assertEqual(self.result()["kernelsu_compilation"], "failed")
         self.assertNotIn("experimental-kernelsu.ko", self.result()["inventory"])
+
+    def lkm_evidence(self):
+        config = CONFIG + "CONFIG_MODULES=y\nCONFIG_MODULE_UNLOAD=y\nCONFIG_KSU=y\n"
+        (self.build / ".config").write_text(config, newline="\n")
+        kernel = (self.build / "vmlinux").read_bytes()
+        self.write_json("kprobe-link-audit.json", audit(kernel, config))
+        probe = self.build / "module-probe/kernarium_module_probe.ko"
+        self.write_json("kernelsu-builtin-audit.json", {
+            "status": "passed", "kernel_sha256": hashlib.sha256(kernel).hexdigest(),
+            "linux_module_loader": "enabled",
+            "probe_sha256": hashlib.sha256(probe.read_bytes()).hexdigest(),
+            "config_sha256": hashlib.sha256(config.encode()).hexdigest()})
+        return probe
+
+    def test_lkm_requires_exact_self_test_and_does_not_claim_execution(self):
+        self.lkm_evidence()
+        self.report(profile="kernelsu-lkm-probe")
+        self.assertEqual(self.result()["compilation"], "passed")
+        self.assertEqual(self.result()["kernelsu_compilation"], "passed")
+        self.assertEqual(self.result()["module_execution"], "not-run")
+        self.assertFalse(self.result()["release_eligible"])
+        self.assertIn("kernarium_module_probe.ko", self.result()["inventory"])
+
+    def test_lkm_rejects_changed_self_test(self):
+        probe = self.lkm_evidence()
+        probe.write_bytes(probe.read_bytes() + b"changed")
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-lkm-probe")
+        self.assertEqual(self.result()["compilation"], "failed")
+
+    def test_lkm_rejects_missing_self_test(self):
+        self.lkm_evidence().unlink()
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-lkm-probe")
+
+    def test_builtin_rejects_lkm_evidence(self):
+        self.lkm_evidence()
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-builtin-probe")
+
+    def test_loader_settings_are_profile_specific(self):
+        enabled = dict(CONFIG_MODULES="y", CONFIG_MODULE_UNLOAD="y")
+        check_loader("", enabled, True)
+        check_loader(CONFIG_NO_MODULES, {}, False)
+        for settings in ({}, dict(CONFIG_MODULES="y"), dict(enabled, CONFIG_FOO="m"),
+                         dict(enabled, CONFIG_MODULE_FORCE_LOAD="y"),
+                         dict(enabled, CONFIG_MODULE_FORCE_UNLOAD="y")):
+            with self.assertRaises(ValueError):
+                check_loader("", settings, True)
+        with self.assertRaises(ValueError):
+            check_loader(CONFIG_NO_MODULES, enabled, False)
 
     def test_builtin_kernelsu_needs_audit_bound_to_kernel_and_config(self):
         (self.build / "module-probe/kernarium_module_probe.ko").unlink()

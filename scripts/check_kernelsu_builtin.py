@@ -51,7 +51,20 @@ def initcall_targets(elf, begin: int, end: int):
     return targets
 
 
-def audit(work: Path, volume: Path):
+def check_loader(config_text, config, lkm_probe):
+    if lkm_probe:
+        for key in ("MODULES", "MODULE_UNLOAD"):
+            require(config.get("CONFIG_" + key) == "y", "missing " + key)
+        for key in ("MODULE_FORCE_LOAD", "MODULE_FORCE_UNLOAD"):
+            require(config.get("CONFIG_" + key) not in ("y", "m"), "unexpected " + key)
+        require("m" not in config.values(), "unexpected in-tree module")
+    else:
+        require("# CONFIG_MODULES is not set" in config_text.splitlines()
+                and config.get("CONFIG_MODULES") not in ("y", "m"),
+                "builtin KernelSU profile requires CONFIG_MODULES=n")
+
+
+def audit(work: Path, volume: Path, *, lkm_probe=False):
     source = volume / "linux"
     build = volume / "build-android"
     receipt = json.loads((work / "source-receipt.json").read_text())
@@ -67,9 +80,12 @@ def audit(work: Path, volume: Path):
     config = dict(re.findall(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", config_text, re.M))
     for name in ("KSU", "KPROBES", "KRETPROBES", "EXT4_FS", "SECURITY_SELINUX", "FTRACE_SYSCALLS"):
         require(config.get("CONFIG_" + name) == "y", "missing builtin config: " + name)
-    require("# CONFIG_MODULES is not set" in config_text.splitlines()
-            and config.get("CONFIG_MODULES") not in ("y", "m"),
-            "builtin KernelSU profile requires CONFIG_MODULES=n")
+    check_loader(config_text, config, lkm_probe)
+    probe_hash = None
+    if lkm_probe:
+        probe = (build / "module-probe/kernarium_module_probe.ko").read_bytes()
+        Elf(probe, expected_type=1)
+        probe_hash = hashlib.sha256(probe).hexdigest()
     for name in ("KSU_DEBUG", "KSU_DISABLE_MANAGER", "KSU_DISABLE_POLICY"):
         require(config.get("CONFIG_" + name) not in ("y", "m"), "unsafe test config: " + name)
     kernel = build / "vmlinux"
@@ -100,7 +116,8 @@ def audit(work: Path, volume: Path):
     runner = (build / "drivers/kernelsu/preinit/runner.elf").read_bytes()
     Elf(runner, expected_type=2)
     return {"schema": 1, "status": "passed", "mode": "official-pinned-with-UML-adaptation-builtin",
-            "linux_module_loader": "disabled",
+            "linux_module_loader": "enabled" if lkm_probe else "disabled",
+            "probe_sha256": probe_hash,
             "source_commit": topic["commit"], "upstream_version": topic["upstream_version"],
             "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
             "config_sha256": hashlib.sha256((build / ".config").read_bytes()).hexdigest(),
@@ -114,9 +131,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("work", "volume", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--lkm-probe", action="store_true")
     args = parser.parse_args()
     try:
-        result = audit(args.work, args.volume)
+        result = audit(args.work, args.volume, lkm_probe=args.lkm_probe)
     except (OSError, ValueError, KeyError) as error:
         (args.output / "kernelsu-builtin-audit.json").write_text(json.dumps({"status": "failed", "error": str(error)}, indent=2) + "\n")
         raise SystemExit(str(error))

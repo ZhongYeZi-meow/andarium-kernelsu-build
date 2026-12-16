@@ -15,8 +15,8 @@ import xml.etree.ElementTree as ET
 
 from prepare_sources import ROOT, load_pins
 
-MODULE_PROBE_PROFILES = frozenset(("module-probe", "kprobe-probe", "kernelsu-compile-probe"))
-KPROBE_PROFILES = frozenset(("kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"))
+MODULE_PROBE_PROFILES = frozenset(("module-probe", "kprobe-probe", "kernelsu-compile-probe", "kernelsu-lkm-probe"))
+KPROBE_PROFILES = frozenset(("kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe", "kernelsu-lkm-probe"))
 
 
 def file_sha256(path: Path) -> str:
@@ -135,19 +135,21 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         result["kernelsu_link_audit"] = ksu.get("link_audit", {}).get("status", "not-run")
         result["kernelsu_kconfig_prerequisites"] = ksu.get("prerequisites", {}).get("status", "not-run")
         result["kernelsu_build_outcome"] = kernelsu_outcome
-    if profile == "kernelsu-builtin-probe":
+    if profile in ("kernelsu-builtin-probe", "kernelsu-lkm-probe"):
+        lkm = profile == "kernelsu-lkm-probe"
         builtin_path = output / "kernelsu-builtin-audit.json"
         builtin = json.loads(builtin_path.read_text()) if builtin_path.exists() else {}
         valid = (outcome == "success" and builtin.get("status") == "passed"
-                 and builtin.get("linux_module_loader") == "disabled"
-                 and module_config == "n" and not result["probe_elf_present"]
+                 and builtin.get("linux_module_loader") == ("enabled" if lkm else "disabled")
+                 and module_config == ("y" if lkm else "n") and result["probe_elf_present"] == lkm
+                 and (not lkm or file_sha256(module) == builtin.get("probe_sha256"))
                  and kernel.is_file() and file_sha256(kernel) == builtin.get("kernel_sha256")
                  and (build / ".config").is_file()
                  and file_sha256(build / ".config") == builtin.get("config_sha256"))
         result["kernelsu_compilation"] = "passed" if valid else "failed"
         result["kernelsu_link_audit"] = "passed" if valid else "failed"
         result["kernelsu_integration"] = "official-pinned-with-UML-adaptation-builtin"
-        result["kernelsu_config_policy"] = "passed" if module_config == "n" else "failed"
+        result["kernelsu_config_policy"] = "passed" if module_config == ("y" if lkm else "n") else "failed"
         if not valid:
             result["compilation"] = "failed"
     result["recorded_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -223,7 +225,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--volume", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--profile", choices=("baseline", "module-probe", "kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe"), required=True)
+    parser.add_argument("--profile", choices=("baseline", "module-probe", "kprobe-probe", "kernelsu-compile-probe", "kernelsu-builtin-probe", "kernelsu-lkm-probe"), required=True)
     parser.add_argument("--outcome", choices=("success", "failure", "cancelled", "skipped"), required=True)
     parser.add_argument("--relocation-tests", choices=("success", "failure", "cancelled", "skipped"), default="skipped")
     parser.add_argument("--kernelsu-outcome", choices=("success", "failure", "cancelled", "skipped"), default="skipped")

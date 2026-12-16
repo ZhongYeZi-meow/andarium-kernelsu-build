@@ -18,6 +18,10 @@
 - `kernelsu-builtin-probe`：将同一固定官方版本通过可审查的 UML 适配内建到内核，
   明确保持 `CONFIG_MODULES=n`，保留 Manager、应用策略、SELinux 与 preinit，并审计
   真实对象和最终链接代码。
+- `kernelsu-lkm-probe` 保留内置 KernelSU，同时启用 Linux 模块加载和卸载，
+  使用同一构建目录生成 `kernarium_module_probe.ko`。仅允许仓库自测模块，
+  禁用强制加载和强制卸载。构建回执绑定内核、配置及模块哈希。
+  本项不生成 IPA，加载和卸载仍需在 Android guest 独立验证。
 
 这些 profile 都不是可安装的 KernelSU 成品。内建 profile 已包含官方源码的 UML 适配，
 但静态链接证据不代表内核能启动、Manager 能识别、授权策略能正确授予/撤销，或 iOS
@@ -25,7 +29,7 @@
 
 CI 使用 macOS arm64 和大小写敏感 APFS，调用 Kernarium 自己的依赖准备、源码回放
 和内核构建入口；不使用 Ubuntu x86_64 UML 内核代替 Darwin 内核。只有显式的模块探测
-profiles 对 `CONFIG_MODULES` 放开限制；内建 KernelSU profile 保留 Android 禁止项检查
+profiles 对 `CONFIG_MODULES` 放开限制；`kernelsu-builtin-probe` 保留 Android 禁止项检查
 并要求 `CONFIG_MODULES=n`。正式发布校验不改。
 宿主工具、源码回放和内核编译是独立、有超时限制的 CI 步骤，便于定位失败阶段。
 

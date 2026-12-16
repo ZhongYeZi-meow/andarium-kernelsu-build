@@ -62,6 +62,7 @@ python3() {
         echo kernelsu >> "$TRACE"
         if [ "${FAIL_KERNELSU:-0}" = 1 ]; then return 27; fi ;;
     */check_kernelsu_builtin.py)
+        case " $* " in *' --lkm-probe '*) echo 'lkm-audit' >> "$TRACE" ;; esac
         echo kernelsu-builtin-audit >> "$TRACE"
         if [ "${FAIL_KERNELSU_BUILTIN:-0}" = 1 ]; then return 28; fi ;;
     *) return 99 ;;
@@ -195,6 +196,18 @@ python3() {
         self.assertEqual(self.calls()[-2:], ["kprobe-audit", "kernelsu-builtin-audit"])
         self.assertEqual(self.calls()[-1], "kernelsu-builtin-audit")
         self.assertEqual(self.stage(), "compile-complete")
+
+    def test_lkm_probe_keeps_builtin_topic_and_requires_all_audits(self):
+        result = self.run_wrapper(profile="kernelsu-lkm-probe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("official-topic", self.calls())
+        kernel_call = next(c for c in self.calls() if c.startswith("kernel "))
+        self.assertIn("--kernelsu-lkm-probe", kernel_call)
+        self.assertIn("--kprobe-probe", kernel_call)
+        self.assertNotIn("--module-probe", kernel_call)
+        self.assertNotIn("--external-module", kernel_call)
+        self.assertEqual(self.calls()[-4:], ["audit --kprobes", "kprobe-audit",
+                                             "lkm-audit", "kernelsu-builtin-audit"])
 
     def test_builtin_audit_failure_is_not_compile_success(self):
         self.env["FAIL_KERNELSU_BUILTIN"] = "1"

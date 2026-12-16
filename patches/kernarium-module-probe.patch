@@ -1,5 +1,5 @@
 diff --git a/kernel/common/tooling/config-fragments.sh b/kernel/common/tooling/config-fragments.sh
-index edce912107b32c528558a1868c6e957930f60875..012639609bc984aeea8a8019c5cb68c062ecf13d 100644
+index edce912107b32c528558a1868c6e957930f60875..012639609bc984aeea8a8019c5cb68c062ecf13d 100755
 --- a/kernel/common/tooling/config-fragments.sh
 +++ b/kernel/common/tooling/config-fragments.sh
 @@ -35,11 +35,13 @@ uml_kernel_config_compose() {
@@ -84,7 +84,7 @@ index fa84bba75437dd67b4d2e55c5d3823526c1319a4..96cb5e7214f104263608cc60b59b6363
  
  Every product builds with `CONFIG_STACKPROTECTOR_STRONG` and
 diff --git a/kernel/mainline-6.18/build/build-kernel.sh b/kernel/mainline-6.18/build/build-kernel.sh
-index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33f2f3e866 100755
+index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..2a9ab498fdbd6be93c249439fb70b6c1ff0bd0be 100755
 --- a/kernel/mainline-6.18/build/build-kernel.sh
 +++ b/kernel/mainline-6.18/build/build-kernel.sh
 @@ -23,7 +23,9 @@ usage() {
@@ -93,12 +93,12 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
         --build PATH [--slice arm64|x86_64] [--jobs N]
 -       [--product linux|android] [--lockdep]
 +       [--product linux|android] [--lockdep] [--module-probe] [--kprobe-probe]
-+       [--kernelsu-builtin-probe]
++       [--kernelsu-builtin-probe | --kernelsu-lkm-probe]
 +       [--external-module PATH --external-symbol NAME]
  
  The compiler, linker, make program, cross prefix, and tool overrides are
  configured through UML_KERNEL_{MAKE,CC,HOST_CC,LD,CROSS_COMPILE,AR,NM,OBJCOPY,
-@@ -49,6 +51,26 @@ The source is always read from the required, Git-ignored
+@@ -49,6 +51,28 @@ The source is always read from the required, Git-ignored
  kernel/mainline-6.18/source-location.conf. --lockdep also applies
  config/lockdep.fragment last, for a lock-checking probe kernel, which is never
  an accepted artifact.
@@ -115,6 +115,8 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
 +It must not be combined with --module-probe. It installs target UAPI headers
 +and builds KernelSU into the experimental kernel with CONFIG_MODULES disabled.
 +Manager, app-policy and SELinux checks remain enabled; runtime is unqualified.
++--kernelsu-lkm-probe combines the built-in KernelSU topic with the supplied
++self-test module. It requires --kprobe-probe and accepts no external source.
 +--external-module and --external-symbol require --module-probe. After the
 +kernel and self-test module, install target UAPI headers and compile this
 +external source with CONFIG_NAME=m in the same Kbuild context. This selects
@@ -125,19 +127,20 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
  EOF
  }
  
-@@ -56,6 +78,11 @@ BUILD_DIR=''
+@@ -56,6 +80,12 @@ BUILD_DIR=''
  SLICE=arm64
  PRODUCT=linux
  LOCKDEP=0
 +MODULE_PROBE=0
 +KPROBE_PROBE=0
 +KERNELSU_BUILTIN_PROBE=0
++KERNELSU_LKM_PROBE=0
 +EXTERNAL_MODULE=''
 +EXTERNAL_SYMBOL=''
  while [ "$#" -gt 0 ]; do
  	case "$1" in
  	--slice)
-@@ -82,6 +109,28 @@ while [ "$#" -gt 0 ]; do
+@@ -82,6 +112,32 @@ while [ "$#" -gt 0 ]; do
  		LOCKDEP=1
  		shift
  		;;
@@ -153,6 +156,10 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
 +		KERNELSU_BUILTIN_PROBE=1
 +		shift
 +		;;
++	--kernelsu-lkm-probe)
++		KERNELSU_LKM_PROBE=1
++		shift
++		;;
 +	--external-module)
 +		[ "$#" -ge 2 ] && [ -n "$2" ] || fail "--external-module requires a path"
 +		EXTERNAL_MODULE=$2
@@ -166,7 +173,7 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
  	-h | --help)
  		usage
  		exit 0
-@@ -105,6 +154,30 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
+@@ -105,6 +161,37 @@ uml_kernel_select_slice "$LINE_ROOT" "$SLICE" ||
  	usage >&2
  	exit 2
  }
@@ -184,6 +191,13 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
 +		[ -z "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ] ||
 +		fail "--kernelsu-builtin-probe requires Android arm64 kprobes, no module probe and no external module"
 +fi
++if [ "$KERNELSU_LKM_PROBE" -eq 1 ]; then
++	[ "$KPROBE_PROBE" -eq 1 ] && [ "$MODULE_PROBE" -eq 0 ] &&
++		[ "$KERNELSU_BUILTIN_PROBE" -eq 0 ] && [ -z "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ] ||
++		fail "--kernelsu-lkm-probe requires --kprobe-probe alone"
++	MODULE_PROBE=1
++	KERNELSU_BUILTIN_PROBE=1
++fi
 +if [ -n "$EXTERNAL_MODULE$EXTERNAL_SYMBOL" ]; then
 +	[ "$MODULE_PROBE" -eq 1 ] && [ -n "$EXTERNAL_MODULE" ] && [ -n "$EXTERNAL_SYMBOL" ] ||
 +		fail "external modules require --module-probe, --external-module and --external-symbol"
@@ -197,7 +211,7 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
  [ -x "$SOURCE_LOCATION" ] || fail "missing source-location verifier: $SOURCE_LOCATION"
  SOURCE_DIR=$("$SOURCE_LOCATION" --require-source) ||
  	fail "kernel build requires a valid kernel/mainline-6.18/source-location.conf"
-@@ -269,20 +342,53 @@ fi
+@@ -269,20 +356,57 @@ fi
  if [ "$LOCKDEP" -eq 1 ]; then
  	set -- "$@" "$CONFIG_DIR/lockdep.fragment"
  fi
@@ -210,7 +224,11 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
 +if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ]; then
 +	[ -f "$SOURCE_DIR/drivers/kernelsu/upstream-version.mk" ] ||
 +		fail "the replay lacks the pinned official KernelSU topic"
-+	set -- "$@" "$CONFIG_DIR/kernelsu-builtin-probe.fragment"
++	if [ "$KERNELSU_LKM_PROBE" -eq 1 ]; then
++		set -- "$@" "$CONFIG_DIR/kernelsu-lkm-probe.fragment"
++	else
++		set -- "$@" "$CONFIG_DIR/kernelsu-builtin-probe.fragment"
++	fi
 +fi
  uml_kernel_config_compose "$SOURCE_DIR" "$BUILD_DIR/.config" "$@" ||
  	fail "cannot compose the kernel configuration"
@@ -222,7 +240,7 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
 +		fail "module-probe requires product features built-in, not in-tree modules"
 +	fi
 +fi
-+if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ] &&
++if [ "$KERNELSU_BUILTIN_PROBE" -eq 1 ] && [ "$KERNELSU_LKM_PROBE" -eq 0 ] &&
 +	grep -Eq '^CONFIG_MODULES=(y|m)$' "$BUILD_DIR/.config"; then
 +	fail "kernelsu-builtin-probe requires CONFIG_MODULES=n"
 +fi
@@ -252,7 +270,7 @@ index a94b6e4b3e196aef826f0d3d08a38ab6edb2ff04..991bcbc3c5c7c6c0011e34fd8937fa33
  run_make -j"$UML_KERNEL_JOBS"
  [ -f "$BUILD_DIR/vmlinux" ] ||
  	fail "Kbuild completed without producing $BUILD_DIR/vmlinux"
-@@ -293,4 +399,27 @@ if [ "$(uname -s)" = Darwin ]; then
+@@ -293,4 +417,27 @@ if [ "$(uname -s)" = Darwin ]; then
  	python3 "$COMMON_ROOT/tooling/verify-console-input.py" \
  		--source "$SOURCE_DIR" --build "$BUILD_DIR"
  fi
@@ -290,6 +308,19 @@ index 0000000000000000000000000000000000000000..5b0873cb058cfc751aa7657d10742577
 +# Experimental builtin integration of the pinned official KernelSU source.
 +CONFIG_KSU=y
 +# CONFIG_MODULES is not set
++# CONFIG_KSU_DEBUG is not set
++# CONFIG_KSU_DISABLE_MANAGER is not set
++# CONFIG_KSU_DISABLE_POLICY is not set
++CONFIG_FTRACE_SYSCALLS=y
+diff --git a/kernel/mainline-6.18/config/kernelsu-lkm-probe.fragment b/kernel/mainline-6.18/config/kernelsu-lkm-probe.fragment
+new file mode 100644
+index 0000000000000000000000000000000000000000..baecc38b34e14fc6d54292f35b574be9c3d678cb
+--- /dev/null
++++ b/kernel/mainline-6.18/config/kernelsu-lkm-probe.fragment
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Experimental builtin integration of the pinned official KernelSU source.
++CONFIG_KSU=y
 +# CONFIG_KSU_DEBUG is not set
 +# CONFIG_KSU_DISABLE_MANAGER is not set
 +# CONFIG_KSU_DISABLE_POLICY is not set
