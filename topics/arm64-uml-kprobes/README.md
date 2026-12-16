@@ -27,9 +27,10 @@ backend. Neither lane substitutes for booting the finished UML kernel.
 
 The backend emits one initialization line and rate-limited diagnostics for
 rejected sites, XOL allocation failures, and BRK arm/disarm failures. Site
-messages include the resolved symbol (`%pS`), exact runtime address (`%px`),
-opcode or expected replacement, and errno. It deliberately does not print on
-every probe hit, so observing a probe does not perturb its timing.
+messages include the resolved symbol (`%pS`) and exact runtime address
+(`%px`); they include the relevant reason, opcode/expected replacement, and
+errno where applicable. It deliberately does not print on every probe hit, so
+observing a probe does not perturb its timing.
 
 The built-in KernelSU UML adapter reports when its syscall table is ready and
 when each direct/routed hook is installed or rejected, including syscall number,
