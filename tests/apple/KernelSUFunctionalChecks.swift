@@ -209,8 +209,17 @@ final class KernelSUFunctionalChecks {
             systemUIWaits += 1
             let diagnostic = "system-ui-anr-\(systemUIWaits)"
             await screenshot(diagnostic)
-            _ = try? await shell("logcat -b events -d -t 300; cat /proc/meminfo; cat /proc/pressure/memory",
-                                 name: diagnostic, seconds: 30)
+            // The kernel configuration may deny shell access to
+            // /proc/pressure/memory. This is optional triage while recovering
+            // an unrelated System UI ANR, not a functional-test prerequisite.
+            // Do not route it through `shell`, whose non-zero exit is fatal.
+            if let probe = try? await operations.shell(
+                "logcat -b events -d -t 300; cat /proc/meminfo; cat /proc/pressure/memory",
+                limit: .seconds(30)) {
+                try? probe.stdout.write(to: output.appendingPathComponent(diagnostic + ".stdout"))
+                try? probe.stderr.write(to: output.appendingPathComponent(diagnostic + ".stderr"))
+                try? note("system_ui_wait_diagnostic_exit_code", probe.exitCode)
+            }
             try note("system_ui_wait_actions", systemUIWaits)
             try await tap(wait)
             return try await tree(name, recoverSystemUI: true)
@@ -301,6 +310,17 @@ final class KernelSUFunctionalChecks {
         let deadline = ContinuousClock.now + .seconds(180)
         while ContinuousClock.now < deadline {
             nodes = try await tree("superuser-list")
+            // The transient refresh banner changes the vertical offset of the
+            // list. OCR bounds captured while it is visible become stale when
+            // it disappears, and can tap the next row (for example, Shell).
+            // Wait for a fresh, settled screenshot before using row bounds.
+            if lastTreeUsedOCR && nodes.contains(where: { $0.text == "Refreshed successfully" }) {
+                try await Task.sleep(for: .seconds(2))
+                nodes = try await tree("superuser-list-settled")
+                if nodes.contains(where: { $0.text == "Refreshed successfully" }) {
+                    continue
+                }
+            }
             if !lastTreeUsedOCR && !nodes.contains(where: {
                 $0.text == "KSU CI Probe" || $0.text == "org.example.kernelsu.ciprobe"
             }) {
@@ -309,16 +329,28 @@ final class KernelSUFunctionalChecks {
             if let app = nodes.first(where: { $0.text == "KSU CI Probe" || $0.text == "org.example.kernelsu.ciprobe" }) {
                 try await tap(app)
                 let profileDeadline = ContinuousClock.now + .seconds(30)
+                var wrongProfile = false
                 while ContinuousClock.now < profileDeadline {
                     let profile = try await tree("probe-profile")
                     let identifiesProbe = profile.contains { $0.text == "KSU CI Probe" }
                         && profile.contains { $0.text == "org.example.kernelsu.ciprobe" }
                         && profile.contains { $0.text == "App Profile" }
                     if identifiesProbe { return profile }
+                    if profile.contains(where: { $0.text == "App Profile" }) {
+                        // The row changed between the OCR capture and tap. Go
+                        // back to the list and take a fresh settled snapshot;
+                        // never change the profile of the row we hit by mistake.
+                        wrongProfile = true
+                        break
+                    }
                     if !lastTreeUsedOCR {
                         _ = try await visualFallback("probe-profile-controls")
                     }
                     try await Task.sleep(for: .seconds(2))
+                }
+                if wrongProfile {
+                    _ = try await shell("input keyevent 4", name: "manager-profile-back")
+                    continue
                 }
                 Issue.record("Manager profile did not identify KSU CI Probe and its package")
                 try #require(false)

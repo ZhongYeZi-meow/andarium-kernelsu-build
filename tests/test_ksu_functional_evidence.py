@@ -90,3 +90,16 @@ class FunctionalEvidence(unittest.TestCase):
             write_functional(self.directory / "initial", broken)
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.check()
+
+    def test_system_ui_diagnostics_are_best_effort_and_profile_ocr_waits_for_refresh(self):
+        source = (Path(__file__).resolve().parents[1] / "tests/apple/KernelSUFunctionalChecks.swift").read_text()
+        self.assertIn("try? await operations.shell(\n                \"logcat -b events", source)
+        self.assertNotIn("try? await shell(\"logcat -b events", source)
+        self.assertIn('nodes.contains(where: { $0.text == "Refreshed successfully" })', source)
+        self.assertIn('shell("input keyevent 4", name: "manager-profile-back")', source)
+        settled = source.index('nodes = try await tree("superuser-list-settled")')
+        tap = source.index("try await tap(app)", settled)
+        self.assertLess(settled, tap)
+        self.assertIn("if wrongProfile {", source)
+        wrong_profile = source.index("if wrongProfile {", tap)
+        self.assertIn("continue", source[wrong_profile:source.index('Issue.record("Manager profile', wrong_profile)])
