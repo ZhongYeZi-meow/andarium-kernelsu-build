@@ -42,6 +42,18 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class AppleOverlay(unittest.TestCase):
+    def test_kernel_su_manager_opener_is_materialized_and_legacy_opener_removed(self):
+        patch = (Path(__file__).resolve().parents[1] / "patches/kernarium-apple-dual-kernel.patch").read_text()
+        manager_path = "Andarium/AndariumCore/Sources/AndariumCore/KernelSUManagerOpening.swift"
+        legacy_path = "Andarium/AndariumCore/Sources/AndariumCore/MagiskAppOpening.swift"
+
+        self.assertIn(f"diff --git a/{manager_path} b/{manager_path}\nnew file mode 100644", patch)
+        self.assertIn("+public enum KernelSUManagerOpening {", patch)
+        self.assertIn("+        return KernelSUManager.hasFocus(focus)", patch)
+        self.assertIn(f"diff --git a/{legacy_path} b/{legacy_path}\ndeleted file mode 100644", patch)
+        self.assertNotIn("+public enum MagiskAppOpening {", patch)
+
 class Carrier(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
