@@ -51,6 +51,18 @@ def initcall_targets(elf, begin: int, end: int):
     return targets
 
 
+def check_probe_identity(module, release: str) -> str:
+    sections = [i for i, section in enumerate(module.sections) if section["name"] == ".modinfo"]
+    require(len(sections) == 1, "expected one self-test .modinfo section")
+    fields = module.contents(sections[0]).decode("ascii").split("\0")
+    names = [value for value in fields if value.startswith("name=")]
+    versions = [value.removeprefix("vermagic=") for value in fields if value.startswith("vermagic=")]
+    require(names == ["name=kernarium_module_probe"], "unexpected self-test module name")
+    require(release and len(versions) == 1 and versions[0].startswith(release + " "),
+            "self-test module vermagic does not match kernel.release")
+    return versions[0]
+
+
 def check_loader(config_text, config, lkm_probe):
     if lkm_probe:
         for key in ("MODULES", "MODULE_UNLOAD"):
@@ -81,10 +93,11 @@ def audit(work: Path, volume: Path, *, lkm_probe=False):
     for name in ("KSU", "KPROBES", "KRETPROBES", "EXT4_FS", "SECURITY_SELINUX", "FTRACE_SYSCALLS"):
         require(config.get("CONFIG_" + name) == "y", "missing builtin config: " + name)
     check_loader(config_text, config, lkm_probe)
-    probe_hash = None
+    probe_hash = probe_vermagic = None
     if lkm_probe:
         probe = (build / "module-probe/kernarium_module_probe.ko").read_bytes()
-        Elf(probe, expected_type=1)
+        release = (build / "include/config/kernel.release").read_text().strip()
+        probe_vermagic = check_probe_identity(Elf(probe, expected_type=1), release)
         probe_hash = hashlib.sha256(probe).hexdigest()
     for name in ("KSU_DEBUG", "KSU_DISABLE_MANAGER", "KSU_DISABLE_POLICY"):
         require(config.get("CONFIG_" + name) not in ("y", "m"), "unsafe test config: " + name)
@@ -117,7 +130,7 @@ def audit(work: Path, volume: Path, *, lkm_probe=False):
     Elf(runner, expected_type=2)
     return {"schema": 1, "status": "passed", "mode": "official-pinned-with-UML-adaptation-builtin",
             "linux_module_loader": "enabled" if lkm_probe else "disabled",
-            "probe_sha256": probe_hash,
+            "probe_sha256": probe_hash, "probe_vermagic": probe_vermagic,
             "source_commit": topic["commit"], "upstream_version": topic["upstream_version"],
             "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(),
             "config_sha256": hashlib.sha256((build / ".config").read_bytes()).hexdigest(),

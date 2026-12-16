@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_kprobe_backend import FUNCTIONS, audit
 from check_module_backend import audit as module_audit
-from check_kernelsu_builtin import check_loader
+from check_kernelsu_builtin import check_loader, check_probe_identity
 from report import collect, kprobe_test_results
 from prepare_sources import ROOT
 
@@ -62,6 +62,31 @@ def fixture(*, changes=None, missing=(), imports=(), flags=6, trampoline=0xd4200
     for section in sections:
         data.extend(struct.pack("<IIQQQQIIQQ", *section))
     return bytes(data)
+
+
+class ProbeIdentity(unittest.TestCase):
+    class Module:
+        def __init__(self, fields, count=1):
+            self.sections = [{"name": ".modinfo"}] * count
+            self.fields = fields
+
+        def contents(self, index):
+            return self.fields
+
+    fields = b"name=kernarium_module_probe\0vermagic=6.18.67-test SMP mod_unload \0"
+
+    def test_matching_release(self):
+        self.assertEqual(check_probe_identity(self.Module(self.fields), "6.18.67-test"),
+                         "6.18.67-test SMP mod_unload ")
+
+    def test_reject_wrong_or_ambiguous_identity(self):
+        for module in (self.Module(self.fields, 0), self.Module(self.fields, 2),
+                       self.Module(self.fields.replace(b"kernarium_module_probe", b"other")),
+                       self.Module(self.fields.replace(b"6.18.67-test", b"6.18.67-test2")),
+                       self.Module(self.fields + b"vermagic=6.18.67-test SMP\0"),
+                       self.Module(self.fields + b"name=other\0")):
+            with self.assertRaises(ValueError):
+                check_probe_identity(module, "6.18.67-test")
 
 
 class KprobeLink(unittest.TestCase):
