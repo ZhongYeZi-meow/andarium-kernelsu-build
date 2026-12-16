@@ -4,6 +4,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
@@ -87,12 +88,20 @@ def audit_ipa_resources(archive, prefix):
 def check_kernel_pair(stock: Path, ksu: Path, receipt: dict):
     pins = json.loads((ROOT / 'apple-assets.lock.json').read_text())['stock_kernel']
     result = {}
+    shared_abi = None
     for name, bundle, identity in (('stock', stock, pins), ('kernelsu', ksu, receipt)):
         manifest = json.loads((bundle / 'kernel-artifact.json').read_text())
-        if (manifest['abi'] != {'version': 29, 'fingerprint': '0x3d09b8eeee7ea3c2'}
+        abi = manifest.get('abi')
+        if (not isinstance(abi, dict) or type(abi.get('version')) is not int or abi['version'] < 1
+                or not isinstance(abi.get('fingerprint'), str)
+                or re.fullmatch(r'0x[0-9a-fA-F]{16}', abi['fingerprint']) is None
                 or manifest['family'] != 'android-6.18' or manifest['slice'] != 'arm64'
                 or manifest['page_size'] != 4096):
             raise ValueError('incompatible kernel: ' + name)
+        if shared_abi is None:
+            shared_abi = abi
+        elif abi != shared_abi:
+            raise ValueError('kernel ABI identities differ: ' + name)
         for filename, key in (('vmlinux', 'kernel_sha256'), ('config', 'config_sha256')):
             if file_sha256(bundle / 'kernel' / filename) != identity[key]:
                 raise ValueError('kernel identity mismatch: ' + name + '/' + filename)
