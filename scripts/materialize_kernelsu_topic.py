@@ -152,6 +152,8 @@ def adapt(original: dict[str, bytes], version: int) -> dict[str, bytes]:
          '        pr_err("ksu_install_fd: failed to create anon inode file\\n");\n',
          '        pr_err("anon_inode_getfile failed pid=%d name=%s: %ld\\n",\n'
          '               current->pid, name, PTR_ERR(filp));\n')
+    for event in (r'"ksu fd released\n"', r'"ksu fd installed: %d for pid %d\n"'):
+        edit(driver, f"pr_info({event}", f"pr_debug({event}")
     # The hash above binds the entire replaced callback/registration tail.
     result[driver] = result[driver][:result[driver].index("static void ksu_install_fd_tw_func(")] + r'''/* Called only by the built-in UML guest after normal syscall entry checks.
  * This delivers a control fd only. The official ioctl dispatcher checks
@@ -175,7 +177,7 @@ void ksu_uml_driver_fd(int magic1, int magic2, unsigned int cmd, void __user *ar
         return;
     }
 
-    pr_info_ratelimited("driver-fd UML builtin request pid=%d\n", current->pid);
+    pr_debug_ratelimited("driver-fd UML builtin request pid=%d\n", current->pid);
     fd = ksu_install_fd();
     uncopied = copy_to_user(arg, &fd, sizeof(fd));
     if (uncopied) {
@@ -185,7 +187,7 @@ void ksu_uml_driver_fd(int magic1, int magic2, unsigned int cmd, void __user *ar
                            current->pid, uncopied);
         return;
     }
-    pr_info_ratelimited("driver-fd UML builtin reply pid=%d fd=%d\n", current->pid, fd);
+    pr_debug_ratelimited("driver-fd UML builtin reply pid=%d fd=%d\n", current->pid, fd);
 }
 
 void __init ksu_supercalls_init(void)

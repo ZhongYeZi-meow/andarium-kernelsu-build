@@ -40,8 +40,9 @@ a reboot breakpoint or deferred task work. The original ioctl permissions,
 close-on-exec flag and Linux reboot checks remain in place. Other probes
 still use the Darwin backend.
 
-In a guest bugreport, match the rate-limited "driver-fd UML builtin request"
-and "driver-fd UML builtin reply" lines by PID. A nonnegative reply follows
-a complete userspace write. An installation message alone only records fd
-allocation in that process. A failed copy closes a valid newly installed fd.
-A missing line can also reflect rate limiting or the retained log window.
+Normal guest logs report adapter and driver readiness and retain allocation,
+installation and writeback errors. Debug logging adds per-hook installation,
+fd lifetime and rate-limited request/reply messages. A nonnegative reply
+follows a complete userspace write. An installation alone only records fd
+allocation. A failed copy closes a valid newly installed fd. Missing debug
+lines in a bugreport do not establish that a request failed.

@@ -52,6 +52,12 @@ class KernelSUAdaptation(unittest.TestCase):
                        "driver-fd copy_to_user failed", "driver-fd UML builtin request"):
             self.assertIn(marker, source)
 
+        self.assertIn('pr_info("driver-fd UML builtin ready', source)
+        for event in ("request", "reply"):
+            self.assertIn(f'pr_debug_ratelimited("driver-fd UML builtin {event}', source)
+        for event in ("released", "installed"):
+            self.assertIn(f'pr_debug("ksu fd {event}', source)
+
     def test_reboot_integration_is_builtin_only_and_preserves_linux(self):
         source = topic.integrate_reboot(REBOOT)
         self.assertEqual(source.count("\tksu_uml_driver_fd("), 1)
@@ -72,12 +78,17 @@ class KernelSUAdaptation(unittest.TestCase):
         for marker in (
             "KernelSU: UML syscall adapter ready",
             "KernelSU: UML routed hook rejected",
-            "KernelSU: UML routed hook failed nr=%d slot=%px",
-            "KernelSU: UML routed hook installed nr=%d slot=%px",
-            "KernelSU: UML direct hook patch failed nr=%d slot=%px",
+            "KernelSU: UML routed hook failed nr=%d",
+            "KernelSU: UML routed hook installed nr=%d",
+            "KernelSU: UML direct hook patch failed nr=%d",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, source)
+
+        self.assertNotIn("%px", source)
+        self.assertNotIn("%pS", source)
+        for kind in ("direct", "routed"):
+            self.assertIn(f'pr_debug("KernelSU: UML {kind} hook installed', source)
 
     def test_invalid_linux_context_does_not_write_import(self):
         with tempfile.TemporaryDirectory() as temporary:
