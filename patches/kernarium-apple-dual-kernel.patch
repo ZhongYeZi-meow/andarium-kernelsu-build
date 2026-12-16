@@ -1571,7 +1571,7 @@ index 0000000000000000000000000000000000000000..aed7e1c1f9c00d290451bafb2e509c1b
 +
 +    public var entry: BugReportArchive.Entry {
 +        let lines = [
-+            "scope: current guest run, Manager logs and read-only Android boot/path metadata",
++            "scope: current guest run, Manager logs and read-only Android boot and path metadata",
 +            "Android boot completed: \(androidBootCompleted ?? "unknown")",
 +            "Android kernel release: \(androidKernelRelease ?? "unknown")",
 +            "SELinux mode: \(selinuxMode ?? "unknown")",
@@ -3103,7 +3103,7 @@ index 0000000000000000000000000000000000000000..14a03cfdc1ab525a17aff2b206e6459b
 +            if command.hasPrefix("getprop ") {
 +                return GuestShellOutput(text: "1\n6.18.67-g4231a6e02533\nEnforcing\n"
 +                    + "__ANDARIUM_DATA_PATH__\ndirectory|771|1000|1000\n"
-+                    + "__ANDARIUM_ADB_PATH__\nmissing\n", exitCode: 0)
++                    + "__ANDARIUM_ADB_PATH__\nstat: '/data/adb': No such file or directory\n", exitCode: 0)
 +            }
 +            return GuestShellOutput(text: "", exitCode: 0)
 +        }

@@ -53,6 +53,9 @@ class AppleOverlay(unittest.TestCase):
         self.assertIn("+        return KernelSUManager.hasFocus(focus)", patch)
         self.assertIn(f"diff --git a/{legacy_path} b/{legacy_path}\ndeleted file mode 100644", patch)
         self.assertNotIn("+public enum MagiskAppOpening {", patch)
+        self.assertIn("scope: current guest run, Manager logs and read-only Android boot and path metadata", patch)
+        self.assertNotIn("boot/path metadata", patch)
+        self.assertIn("stat: '/data/adb': No such file or directory", patch)
 
 class Carrier(unittest.TestCase):
     def setUp(self):
