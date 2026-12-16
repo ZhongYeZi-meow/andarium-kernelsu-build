@@ -27,7 +27,9 @@ def guest(boot, marker=MARKER, profile="standard"):
     if boot == "initial":
         result["manager_startup"] = {"first_result": "success", "log_access": "readable",
                                      "saw_success": True, "saw_failure": False,
-                                     "bundled_error": False, "fallback_error": False}
+                                     "bundled_error": False, "fallback_error": False,
+                                     "data_path": "directory(mode=771,uid=1000,gid=1000)",
+                                     "kernelsu_data_path": "directory(mode=755,uid=0,gid=0)"}
     return result
 
 

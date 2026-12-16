@@ -98,14 +98,14 @@ python3 scripts/check_rom_locale.py --target-files "$TARGET_FILES"
 `apple-report.json` 中的 `manager_first_install` 单独记录首装结果。后续启动失败时，报告会结合
 `simulator-run.json` 中的模拟器标识和数据盘标记复核首次启动的回执及 XCTest 摘要。切换和授权另行判定。
 
-Andarium 错误报告中的 `andarium/manager-startup.txt` 还会读取 Android 的启动完成状态、客体实际内核版本和 SELinux 模式。字段只保留限定格式的值；命令不可用或结果不完整时写 `unknown`，不把命令原始输出带进报告。
+Andarium 错误报告中的 `andarium/manager-startup.txt` 还会读取 Android 的启动完成状态、客体实际内核版本和 SELinux 模式，并以只读 `stat` 观察 `/data` 与 `/data/adb` 的类型、权限和所有者。路径状态只保留格式化元数据或 `missing`、`permission-denied` 等分类，不带入原始命令输出；不可读或不完整时写 `unknown`。它是 Android shell 身份看到的 metadata，不表示 shell 可以读取目录内容，也不冒称 KernelSU 安装进程的底层 errno。
 
 LiveContainer 对照要求手动设置 `platform=ios-simulator`、`simulator_profile=roomy` 和
 `kernelsu_functional=false`。CI 在两台 iOS 27.2 模拟器上运行固定版本的 LiveContainer 和独立 Andarium，
 分别记录 Manager 首次安装结果；比较结果及每组的启动阶段见 `livecontainer-comparison.json`、
 `livecontainer/launch.json`、`livecontainer/guest.json`、`standalone/launch.json` 和
 `standalone/guest.json`。该模式跳过常规内核切换测试，所以总报告中的 `manager_first_install` 不代表这两组结果。
-第三台全新模拟器通过 XCUIAutomation 点击首页开关、确认和 Start。查看 `first-boot-ui/` 的 XCTest 摘要、截图和 `guest.json`。三组都检查 Android 启动完成、内核版本 6.18.67、SELinux Enforcing 和首条安装结果及耗时。
+第三台全新模拟器通过 XCUIAutomation 点击首页开关、确认和 Start。查看 `first-boot-ui/` 的 XCTest 摘要、截图和 `guest.json`。三组都检查 Android 启动完成、内核版本 6.18.67、SELinux Enforcing 和首条安装结果及耗时，并附带不具门槛效力的 Android shell 路径观察。
 该对照只运行模拟器构建，不能证明 IPA 已在 iOS 真机执行，也不验证真机签名或内存权限。
 
 常规内核切换测试每次启动使用独立宿主进程、同一台 Simulator 和同一份数据盘。报告核对 XCTest 摘要、数据标记、内核配置、

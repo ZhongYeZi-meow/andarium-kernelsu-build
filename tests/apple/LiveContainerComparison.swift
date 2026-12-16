@@ -105,6 +105,8 @@ extension AppEntry {
                         "saw_success": startup.sawSuccess, "saw_failure": startup.sawFailure,
                         "bundled_error": startup.bundledError, "fallback_error": startup.fallbackError,
                         "driver_unavailable": startup.driverUnavailable, "directory_error": startup.directoryError,
+                        "data_path": startup.androidDataDirectoryState,
+                        "kernelsu_data_path": startup.kernelsuDataDirectoryState,
                     ]
                     if let cost = startup.firstCostMS { observation["first_cost_ms"] = cost }
                     result["manager_startup"] = observation

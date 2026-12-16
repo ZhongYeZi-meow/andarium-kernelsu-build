@@ -22,6 +22,12 @@ GUEST = "com.imxieyi.andarium"
 HOST = "com.kdt.livecontainer"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 RECEIPT = "Library/TestGuests/lc-comparison/comparison.json"
+PATH_OBSERVATION = re.compile(
+    r"(?:unknown|missing|permission-denied|parent-not-directory|other-error|"
+    r"directory\(mode=[0-7]{1,4},uid=[0-9]{1,10},gid=[0-9]{1,10}\)|"
+    r"non-directory\(type=(?:regular file|symbolic link|character special file|block special file|fifo|socket),"
+    r"mode=[0-7]{1,4},uid=[0-9]{1,10},gid=[0-9]{1,10}\))"
+)
 TAB_VIEW_SHA256 = "00346adc9edf462cb9091f135ce01ebb038f70136cda4b6012e27db69d433b73"
 APP_INFO_SHA256 = "68f75b9af7e51b78af746895f1276acf8b5bb2b803ffe24e65845156a1a65d85"
 
@@ -242,6 +248,10 @@ def observed_result(row, expected_run):
     outcome = manager_install_result(startup)
     if any(type(startup.get(flag)) is not bool for flag in ("directory_error", "driver_unavailable")):
         raise ValueError("missing Manager diagnostics")
+    for key in ("data_path", "kernelsu_data_path"):
+        value = startup.get(key)
+        if not isinstance(value, str) or PATH_OBSERVATION.fullmatch(value) is None:
+            raise ValueError("missing or malformed Android path observation")
     if outcome != "unknown":
         cost = startup.get("first_cost_ms")
         if type(cost) is not int or not 0 <= cost <= 0xFFFFFFFF:

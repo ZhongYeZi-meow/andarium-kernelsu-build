@@ -67,6 +67,31 @@ class Comparison(unittest.TestCase):
         self.group("livecontainer", "unknown")
         self.assertFalse(self.compare())
 
+    def test_path_readback_is_supplementary_and_sanitized(self):
+        self.group("standalone")
+        self.group("livecontainer")
+        path = self.root / "livecontainer" / "guest.json"
+        data = json.loads(path.read_bytes())
+        startup = data["manager_startup"]
+        startup["kernelsu_data_path"] = "permission-denied"
+        lc.write(path, data)
+        self.assertTrue(self.compare())
+
+        startup["kernelsu_data_path"] = "directory(mode=755,uid=0,gid=0)"
+        startup["data_path"] = "directory(mode=771,uid=1000,gid=1000)"
+        lc.write(path, data)
+        self.assertTrue(self.compare())
+
+    def test_path_diagnostic_rejects_raw_command_output(self):
+        self.group("standalone")
+        self.group("livecontainer")
+        path = self.root / "livecontainer" / "guest.json"
+        data = json.loads(path.read_bytes())
+        data["manager_startup"]["kernelsu_data_path"] = "stat: /data/adb: Permission denied"
+        lc.write(path, data)
+        with self.assertRaisesRegex(ValueError, "malformed Android path observation"):
+            self.compare()
+
     def test_partial_run_keeps_only_verified_result(self):
         self.group("standalone")
         self.group("livecontainer", "not-run", stage="importing")
