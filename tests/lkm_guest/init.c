@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Freestanding Linux arm64 /init for the fixed UML self-test archive. */
+#ifdef KSU_GKI_REJECTION
+#define MODULE "kernelsu"
+#else
 #define MODULE "kernarium_module_probe"
+#endif
 #define SYS_MODULE "/sys/module/" MODULE
 #define PTR(p) ((long)(p))
 
@@ -89,6 +93,18 @@ __attribute__((noreturn)) void _start(void)
     record("loading", "");
     long rc = invoke(finit_module, fd, PTR(""), 0);
     invoke(close_fd, fd, 0, 0);
+#ifdef KSU_GKI_REJECTION
+    /* The pinned GKI object has a different struct module size. */
+    if (rc != -8) {
+        check("unexpected-errno", rc);
+        record("FAIL ", "unexpected-load");
+        finish();
+    }
+    record("rejected ", "errno=8");
+    require_absent("still-present");
+    record("absent", "");
+    finish();
+#else
     check("finit_module", rc);
     record("loaded", "");
 
@@ -115,4 +131,5 @@ __attribute__((noreturn)) void _start(void)
     }
     record("complete", "");
     finish();
+#endif
 }

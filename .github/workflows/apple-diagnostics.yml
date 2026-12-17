@@ -7,13 +7,13 @@ on:
       probe:
         description: Diagnostic to run on the hosted Mac
         type: choice
-        options: [headers, livecontainer, lkm-guest]
+        options: [headers, livecontainer, lkm-guest, ksu-gki-abi]
         default: headers
 permissions:
   contents: read
 jobs:
   headers:
-    if: inputs.probe != 'livecontainer' && inputs.probe != 'lkm-guest'
+    if: inputs.probe == 'headers'
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -62,13 +62,14 @@ jobs:
           retention-days: 7
 
   lkm_guest:
-    if: inputs.probe == 'lkm-guest'
+    if: inputs.probe == 'lkm-guest' || inputs.probe == 'ksu-gki-abi'
     runs-on: xcode-27
     timeout-minutes: 35
     permissions:
       actions: read
       contents: read
     env:
+      PROBE_KIND: ${{ inputs.probe }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
@@ -82,15 +83,23 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49963042781
-          name: darwin-kernelsu-lkm-probe-49963042781
+          run-id: ${{ inputs.probe == 'ksu-gki-abi' && '49971807869' || '49963042781' }}
+          name: ${{ inputs.probe == 'ksu-gki-abi' && 'darwin-kernelsu-compile-probe-49971807869' || 'darwin-kernelsu-lkm-probe-49963042781' }}
           path: ${{ runner.temp }}/lkm-input
       - name: Check inputs and compile the minimal UML runner
         shell: bash
         run: |
           set -euo pipefail
           python3 -m unittest discover -s tests -p 'test_lkm_guest.py' -v
-          python3 scripts/run_lkm_guest.py "$RUNNER_TEMP/lkm-input" diagnostics
+          if [[ "$PROBE_KIND" = ksu-gki-abi ]]; then
+            file=lkm-aarch64-android17-6.18_kernelsu.ko
+            export GKI_ASSET="$RUNNER_TEMP/$file"
+            curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+              "https://github.com/tiann/KernelSU/releases/download/v3.3.2/$file" -o "$GKI_ASSET"
+            python3 scripts/check_ksu_gki_abi.py "$RUNNER_TEMP/lkm-input" "$GKI_ASSET" diagnostics
+          else
+            python3 scripts/run_lkm_guest.py "$RUNNER_TEMP/lkm-input" diagnostics
+          fi
           git init -q "$RUNNER_TEMP/kernarium"
           git -C "$RUNNER_TEMP/kernarium" fetch --no-tags --depth=1 https://github.com/imxieyi/Kernarium.git 7c5d3382c3bdda81eb94c5da0f95de3b5493b41e
           git -C "$RUNNER_TEMP/kernarium" checkout -q --detach FETCH_HEAD
@@ -99,6 +108,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: lkm-guest-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.probe }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: diagnostics/
           retention-days: 7

@@ -12,6 +12,9 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$(python3 -c 'import json; prin
 cat >> "$source_dir/CMakeLists.txt" <<'CMAKE'
 
 add_executable(lkm_guest_runner "$ENV{GITHUB_WORKSPACE}/tests/lkm_guest/host.cpp")
+if("$ENV{PROBE_KIND}" STREQUAL "ksu-gki-abi")
+    target_compile_definitions(lkm_guest_runner PRIVATE KSU_GKI_REJECTION)
+endif()
 target_link_libraries(lkm_guest_runner PRIVATE UML::Emulator UML::BootInitramfs)
 target_link_options(lkm_guest_runner PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
 CMAKE
@@ -22,8 +25,15 @@ cmake -S "$source_dir" -B "$root" -G Ninja \
     -DUML_BUILD_GPU=OFF -DUML_BUILD_AUDIO=OFF -DUML_BUILD_NETWORK_PROVIDER=OFF \
     -DUML_BUILD_KERNEL_RUNNER=ON
 cmake --build "$root" --target lkm_guest_runner --parallel 3
-xcrun clang --target=aarch64-linux-gnu -O2 -Wall -Wextra -Werror -ffreestanding \
+init_mode=-UKSU_GKI_REJECTION
+if [[ "${PROBE_KIND:-}" = ksu-gki-abi ]]; then init_mode=-DKSU_GKI_REJECTION; fi
+xcrun clang "$init_mode" --target=aarch64-linux-gnu -O2 -Wall -Wextra -Werror -ffreestanding \
     -fno-stack-protector -nostdlib -fno-pie -c tests/lkm_guest/init.c -o "$root/init.o"
 "$(brew --prefix lld)/bin/ld.lld" -static -e _start "$root/init.o" -o "$root/init"
 file "$root/init"
-python3 scripts/run_lkm_guest.py "$RUNNER_TEMP/lkm-input" diagnostics --host "$root/lkm_guest_runner" --init "$root/init"
+if [[ "$init_mode" = -DKSU_GKI_REJECTION ]]; then
+    python3 scripts/check_ksu_gki_abi.py "$RUNNER_TEMP/lkm-input" "$GKI_ASSET" diagnostics \
+        --host "$root/lkm_guest_runner" --init "$root/init"
+else
+    python3 scripts/run_lkm_guest.py "$RUNNER_TEMP/lkm-input" diagnostics --host "$root/lkm_guest_runner" --init "$root/init"
+fi

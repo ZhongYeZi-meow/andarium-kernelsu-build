@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run_lkm_guest as guest
+import check_ksu_gki_abi as abi
 import apply_module_topic as topic
 from prepare_sources import topic_inputs
 
@@ -137,3 +138,37 @@ class PublicationTests(unittest.TestCase):
                 guest.check_rx_source({"module_relocation_topic": {
                     k: ({} if k == "inputs" else "") if k == key else v
                     for k, v in evidence.items()}}, symbols)
+
+
+class GkiRejection(unittest.TestCase):
+    transcript = """[ 0.1] LKMTEST release=demo
+[ 0.2] LKMTEST loading
+[ 0.3] module kernelsu: .gnu.linkonce.this_module section size must match the kernel's built struct module size at run time
+[ 0.4] LKMTEST rejected errno=8
+[ 0.5] LKMTEST absent
+LKMHOST rc=0 status=0 end=1
+"""
+
+    def test_rejection_is_not_execution(self):
+        result = abi.evaluate(self.transcript, "demo", 0)
+        self.assertTrue(result["abi_rejection_verified"])
+        self.assertEqual(result["module_execution"], "not-run")
+        self.assertEqual(result["load_result"], "rejected-ENOEXEC")
+        self.assertEqual(guest.evaluate(self.transcript, "demo", 0)["module_execution"], "failed")
+
+    def test_inconclusive(self):
+        log = self.transcript
+        for text in [log.replace(line, "") for line in log.splitlines()] + [
+                log.replace("errno=8", "errno=1"), log.replace("demo", "other"),
+                log + "Kernel panic", log + "LKMTEST loaded", log + log, CONSOLE]:
+            with self.subTest(text=text):
+                self.assertFalse(abi.evaluate(text, "demo", 0)["abi_rejection_verified"])
+        for rc in (None, -6, 1):
+            self.assertFalse(abi.evaluate(log, "demo", rc)["abi_rejection_verified"])
+
+    def test_wrong_report_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "build-report.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "exact diagnostic build"):
+                abi.verify(path, path / abi.ASSET)

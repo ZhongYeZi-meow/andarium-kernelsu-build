@@ -13,14 +13,22 @@
 
 int main(int argc, char **argv)
 {
+#ifdef KSU_GKI_REJECTION
+    if (argc != 4)
+#else
     if (argc != 3)
+#endif
         return 2;
     const std::filesystem::path build{argv[1]};
     uml::boot::InitramfsArchive archive;
     archive.addDirectory("/dev", 0755, 0);
     archive.addDirectory("/sys", 0755, 0);
     archive.addHostFile("/init", argv[2], 0755);
+#ifdef KSU_GKI_REJECTION
+    archive.addHostFile("/kernelsu.ko", argv[3], 0400);
+#else
     archive.addHostFile("/kernarium_module_probe.ko", build / "kernarium_module_probe.ko", 0400);
+#endif
     uml::boot::writeNewFile("initrd", archive.serialize());
     uml::boot::writeNewFile("empty.img", std::vector<std::byte>(1024 * 1024));
 
