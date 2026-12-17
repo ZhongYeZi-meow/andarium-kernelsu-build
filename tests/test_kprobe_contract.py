@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_kprobe_backend import FUNCTIONS, audit
-from check_module_backend import audit as module_audit
+from check_module_backend import audit as module_audit, check_module_link
 from check_kernelsu_builtin import check_loader, check_probe_identity
 from report import collect, kprobe_test_results
 from prepare_sources import ROOT
@@ -62,6 +62,52 @@ def fixture(*, changes=None, missing=(), imports=(), flags=6, trampoline=0xd4200
     for section in sections:
         data.extend(struct.pack("<IIQQQQIIQQ", *section))
     return bytes(data)
+
+
+class ProbeLink(unittest.TestCase):
+    def setUp(self):
+        self.sections = [
+            {"kind": 0},
+            {"kind": 1, "flags": 6, "size": 16},
+            {"kind": 2, "entry_size": 24, "size": 96},
+            {"kind": 4, "entry_size": 24, "size": 24, "link": 2, "info": 1},
+        ]
+        self.entries = [dict(table=".symtab", binding=1, section_index=1, type=2, value=i * 4,
+                             size=4, name=name)
+                        for i, name in enumerate(("init_module", "cleanup_module"))]
+        self.entries.append(dict(table=".symtab", section_index=0, name="print_line"))
+        self.kernel = [dict(section_index=1, name="print_line")]
+        self.exports = "0x00000000 print_line vmlinux EXPORT_SYMBOL"
+        self.relocation = (8, 257)
+
+    def symbols(self):
+        return self.entries
+
+    def contents(self, index):
+        self.assertEqual(index, 3)
+        offset, kind = self.relocation
+        return struct.pack("<QQq", offset, (3 << 32) | kind, 0)
+
+    def check(self):
+        return check_module_link(self, self.exports, self.kernel)
+
+    def test_entry_and_export_checks(self):
+        self.assertEqual(self.check()["imports"], ["print_line"])
+        self.assertEqual(self.check()["allocated_relocation_count"], 1)
+        with self.assertRaisesRegex(ValueError, "not exported"):
+            check_module_link(self, "", self.kernel)
+        with self.assertRaisesRegex(ValueError, "no definition"):
+            check_module_link(self, self.exports, [])
+        del self.entries[1]
+        with self.assertRaisesRegex(ValueError, "cleanup_module"):
+            self.check()
+
+    def test_unsupported_or_partial_relocations_fail(self):
+        for kind, offset in ((257, 9), (261, 13), (259, 15), (283, 13), (999, 4)):
+            with self.subTest(kind=kind):
+                self.relocation = (offset, kind)
+                with self.assertRaises(ValueError):
+                    self.check()
 
 
 class ProbeIdentity(unittest.TestCase):
@@ -226,6 +272,7 @@ class KprobeReport(unittest.TestCase):
         self.write_json("kernelsu-builtin-audit.json", {
             "status": "passed", "kernel_sha256": hashlib.sha256(kernel).hexdigest(),
             "linux_module_loader": "enabled",
+            "probe_link": {"status": "passed"},
             "probe_sha256": hashlib.sha256(probe.read_bytes()).hexdigest(),
             "config_sha256": hashlib.sha256(config.encode()).hexdigest()})
         return probe
@@ -238,6 +285,15 @@ class KprobeReport(unittest.TestCase):
         self.assertEqual(self.result()["module_execution"], "not-run")
         self.assertFalse(self.result()["release_eligible"])
         self.assertIn("kernarium_module_probe.ko", self.result()["inventory"])
+
+    def test_lkm_rejects_missing_link_receipt(self):
+        self.lkm_evidence()
+        receipt = json.loads((self.output / "kernelsu-builtin-audit.json").read_text())
+        del receipt["probe_link"]
+        self.write_json("kernelsu-builtin-audit.json", receipt)
+        with self.assertRaises(SystemExit):
+            self.report(profile="kernelsu-lkm-probe")
+        self.assertEqual(self.result()["probe_link_audit"], "not-run")
 
     def test_lkm_rejects_changed_self_test(self):
         probe = self.lkm_evidence()

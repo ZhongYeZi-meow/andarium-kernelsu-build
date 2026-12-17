@@ -139,7 +139,11 @@ def collect(work: Path, volume: Path, output: Path, profile: str, outcome: str,
         lkm = profile == "kernelsu-lkm-probe"
         builtin_path = output / "kernelsu-builtin-audit.json"
         builtin = json.loads(builtin_path.read_text()) if builtin_path.exists() else {}
+        if lkm:
+            link = builtin.get("probe_link")
+            result["probe_link_audit"] = link.get("status", "not-run") if isinstance(link, dict) else "not-run"
         valid = (outcome == "success" and builtin.get("status") == "passed"
+                 and (not lkm or result["probe_link_audit"] == "passed")
                  and builtin.get("linux_module_loader") == ("enabled" if lkm else "disabled")
                  and module_config == ("y" if lkm else "n") and result["probe_elf_present"] == lkm
                  and (not lkm or file_sha256(module) == builtin.get("probe_sha256"))

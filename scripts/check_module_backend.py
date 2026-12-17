@@ -75,6 +75,68 @@ class Elf:
         return symbols
 
 
+SUPPORTED_RELA = {0, 256, 257, 258, 259, 260, 261, 262, 273, 274, 275, 276, 277,
+                  278, 279, 280, 282, 283, 284, 285, 286, 299}
+
+
+def check_module_link(module: Elf, symvers: str, kernel_symbols: list[dict]) -> dict:
+    """Check a module against the same build's export list and linked kernel."""
+    def require(ok, message):
+        if not ok:
+            raise ValueError(message)
+
+    symbols = module.symbols()
+    require(any(s["table"] == ".symtab" for s in symbols), "module lacks full symtab")
+    for name in ("init_module", "cleanup_module"):
+        definitions = [s for s in symbols if s["name"] == name and s["binding"] == 1
+                       and s["type"] == 2 and s["size"] > 0
+                       and 0 < s["section_index"] < len(module.sections)]
+        require(len(definitions) == 1, f"module entry point missing or ambiguous: {name}")
+        symbol, = definitions
+        section = module.sections[symbol["section_index"]]
+        require(section["flags"] & 6 == 6 and section["kind"] != 8
+                and symbol["value"] + symbol["size"] <= section["size"],
+                f"module entry is outside code: {name}")
+    imports = sorted({s["name"] for s in symbols if s["name"] and s["section_index"] == 0})
+    exports = {}
+    for line in symvers.splitlines():
+        fields = line.split()
+        require(len(fields) >= 4, "malformed Module.symvers")
+        exports[fields[1]] = fields[2]
+    require(all(exports.get(name) == "vmlinux" for name in imports),
+            "module has imports not exported by vmlinux: "
+            + repr([name for name in imports if exports.get(name) != "vmlinux"]))
+    defined = {s["name"] for s in kernel_symbols if s["section_index"] != 0}
+    require(set(imports) <= defined, "a module import has no definition in the linked kernel")
+    # ABS/PREL data relocations have 16-, 32- or 64-bit destinations.
+    # Instructions occupy four bytes. NONE entries do not write anything.
+    widths = {257: 8, 260: 8, 259: 2, 262: 2, 0: 0, 256: 0}
+    relocations = []
+    for index, section in enumerate(module.sections):
+        require(not (section["kind"] == 9), "REL relocations are not supported")
+        if section["kind"] != 4:
+            continue
+        require(section["info"] < len(module.sections), "invalid RELA target")
+        target = module.sections[section["info"]]
+        if not target["flags"] & 2:
+            continue
+        require(section["entry_size"] == 24 and section["size"] % 24 == 0, "invalid RELA table")
+        require(section["link"] < len(module.sections), "invalid RELA symbol table")
+        table = module.sections[section["link"]]
+        require(table["kind"] == 2 and table["entry_size"] == 24, "invalid RELA symtab")
+        for offset, info, addend in struct.iter_unpack("<QQq", module.contents(index)):
+            require(info >> 32 < table["size"] // 24, "invalid RELA symbol")
+            kind = info & 0xffffffff
+            width = widths.get(kind, 4)
+            require(offset + width <= target["size"], "RELA write outside target")
+            relocations.append(kind)
+    unsupported = sorted(set(relocations) - SUPPORTED_RELA)
+    require(not unsupported, f"unsupported module relocations: {unsupported}")
+    return {"status": "passed", "imports": imports,
+            "allocated_relocation_count": len(relocations), "relocation_types": sorted(set(relocations)),
+            "scope": "Static ELF checks only; load addresses, permissions and execution are untested"}
+
+
 def audit(data: bytes, reference: dict, *, kprobes: bool = False) -> dict:
     elf = Elf(data)
     symbols = elf.symbols()
