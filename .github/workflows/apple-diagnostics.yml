@@ -82,8 +82,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49810859637
-          name: darwin-kernelsu-lkm-probe-49810859637
+          run-id: 49950869721
+          name: darwin-kernelsu-lkm-probe-49950869721
           path: ${{ runner.temp }}/lkm-input
       - name: Check inputs and compile the minimal UML runner
         shell: bash

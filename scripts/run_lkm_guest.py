@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import platform
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -15,8 +16,8 @@ from check_module_backend import Elf, check_module_link
 from prepare_sources import load_pins
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN = 49810859637
-REPORT = "b6d8aa6caaa37b0eb24ae469656f8abaea37cc81f4025ea7b2ddff92421adf61"
+RUN = 49950869721
+REPORT = "d56c850a2178a5012373f8b37fd292e9def7e035ca1e263f1e8f50649bc96728"
 KERNEL = "experimental-vmlinux"
 MODULE = "kernarium_module_probe.ko"
 
@@ -24,6 +25,35 @@ MODULE = "kernarium_module_probe.ko"
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def printk_relocations(module):
+    """List allocated relocations against _printk in the already audited probe."""
+    kinds = []
+    for index, section in enumerate(module.sections):
+        if section["kind"] != 4 or not module.sections[section["info"]]["flags"] & 2:
+            continue
+        table = section["link"]
+        symbols = module.contents(table)
+        strings = module.contents(module.sections[table]["link"])
+        for _, info, _ in struct.iter_unpack("<QQq", module.contents(index)):
+            name, = struct.unpack_from("<I", symbols, (info >> 32) * 24)
+            if module.string(strings, name) == "_printk":
+                kinds.append(info & 0xffffffff)
+    return kinds
+
+
+def check_receipt(data, builtin, link, magic, kinds):
+    if data.get("probe_link_audit") != "passed" or builtin.get("probe_link") != link:
+        raise ValueError("missing or inconsistent producer link audit")
+    if builtin.get("probe_vermagic") != magic:
+        raise ValueError("producer vermagic mismatch")
+    for field, name in (("probe_sha256", MODULE), ("kernel_sha256", KERNEL),
+                        ("config_sha256", "resolved.config")):
+        if builtin.get(field) != data["inventory"][name]["sha256"]:
+            raise ValueError("producer hash mismatch: " + name)
+    if kinds != [257]:
+        raise ValueError("expected a single ABS64 reference to _printk")
 
 
 def verify(build):
@@ -49,7 +79,10 @@ def verify(build):
     kernel = Elf((build / KERNEL).read_bytes())
     link = check_module_link(module, (build / "Module.symvers").read_text(),
                              [s for s in kernel.symbols() if s["table"] == ".symtab"])
-    return {"source_run": RUN, "source_report_sha256": REPORT, "release": release,
+    builtin = json.loads((build / "kernelsu-builtin-audit.json").read_bytes())
+    kinds = printk_relocations(module)
+    check_receipt(data, builtin, link, magic, kinds)
+    return {"printk_relocations": kinds, "source_run": RUN, "source_report_sha256": REPORT, "release": release,
             "original_execution": data["module_execution"], "vermagic": magic,
             "local_link_audit": link, "inputs": {n: inventory[n] for n in
             (KERNEL, MODULE, "resolved.config", "Module.symvers", "kernel.release")}}
@@ -69,8 +102,14 @@ def evaluate(log, release, returncode):
         "LKMTEST complete", "LKMHOST rc=0 status=0 end=1",
     ]
     fault = re.search(r"Kernel panic|Oops:|BUG:|WARNING: CPU:|Unable to handle kernel", log)
-    passed = returncode == 0 and events == expected and not fault
+    failure = re.search(r"LKMTEST FAIL ([\w-]+)", log)
+    errno = re.search(r"LKMTEST errno=(\d+)", log)
+    rela = re.search(r"arm64 UML modules: kernarium_module_probe: .*RELA type (\d+) at (\d+)", log)
+    passed = returncode == 0 and events == expected and not fault and not rela
     return {"module_execution": "passed" if passed else "failed",
+            "failure_stage": failure[1] if failure else None,
+            "guest_errno": int(errno[1]) if errno else None,
+            "rejected_relocation": {"type": int(rela[1]), "index": int(rela[2])} if rela else None,
             "events": events, "host_exit": returncode, "fault": fault.group() if fault else None}
 
 
