@@ -7,13 +7,13 @@ on:
       probe:
         description: Diagnostic to run on the hosted Mac
         type: choice
-        options: [headers, livecontainer]
+        options: [headers, livecontainer, lkm-guest]
         default: headers
 permissions:
   contents: read
 jobs:
   headers:
-    if: inputs.probe != 'livecontainer'
+    if: inputs.probe != 'livecontainer' && inputs.probe != 'lkm-guest'
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -58,5 +58,47 @@ jobs:
         if: always()
         with:
           name: livecontainer-simulator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: diagnostics/
+          retention-days: 7
+
+  lkm_guest:
+    if: inputs.probe == 'lkm-guest'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Retrieve the matching experimental build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49810859637
+          name: darwin-kernelsu-lkm-probe-49810859637
+          path: ${{ runner.temp }}/lkm-input
+      - name: Check inputs and compile the minimal UML runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_lkm_guest.py' -v
+          python3 scripts/run_lkm_guest.py "$RUNNER_TEMP/lkm-input" diagnostics
+          git init -q "$RUNNER_TEMP/kernarium"
+          git -C "$RUNNER_TEMP/kernarium" fetch --no-tags --depth=1 https://github.com/imxieyi/Kernarium.git 7c5d3382c3bdda81eb94c5da0f95de3b5493b41e
+          git -C "$RUNNER_TEMP/kernarium" checkout -q --detach FETCH_HEAD
+          brew install ninja lld
+          bash scripts/probe_lkm_guest.sh 2>&1 | tee diagnostics/runner.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lkm-guest-${{ github.run_id }}-${{ github.run_attempt }}
           path: diagnostics/
           retention-days: 7
