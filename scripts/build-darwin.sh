@@ -32,7 +32,16 @@ if [ "$PHASE" = all ] || [ "$PHASE" = host-tools ]; then
     stage host-tools-sources
     # This is the engine's network-enabled dependency entry point. No ad-hoc
     # downloads or source substitutions are performed by the build steps.
-    bash dependencies/prepare.sh --product kernel-host-tools
+    if [ "$PROFILE" = kernelsu-lkm-probe ]; then
+        # Savannah is intermittently unavailable. Keep the manifest's full
+        # Git object pin and scope the mirror to this one preparation call.
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0=url.https://github.com/GitMirroring/gawk.git.insteadOf \
+        GIT_CONFIG_VALUE_0=https://git.savannah.gnu.org/git/gawk.git \
+            bash dependencies/prepare.sh --product kernel-host-tools
+    else
+        bash dependencies/prepare.sh --product kernel-host-tools
+    fi
     bash dependencies/prepare.sh --archive-manifest dependencies/kernel-host-tools/archives.tsv
     stage host-tools-build
     UML_KERNEL_HOST_TOOLS_JOBS=3 bash dependencies/build-kernel-host-tools.sh
