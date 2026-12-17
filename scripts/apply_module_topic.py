@@ -250,6 +250,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--kprobes", action="store_true")
     parser.add_argument("--kernelsu", action="store_true")
-    args = parser.parse_args()
     parser.add_argument("--probe-rx", action="store_true")
+    args = parser.parse_args()
     apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes, args.kernelsu, args.probe_rx)
