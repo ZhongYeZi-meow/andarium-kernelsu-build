@@ -89,7 +89,7 @@ def main():
         if not (args.host and args.init and platform.system() == "Darwin" and platform.machine() == "arm64"):
             parser.error("execution requires a macOS arm64 host and both binaries")
         report.update(host_sha256=digest(args.host), init_sha256=digest(args.init),
-                      macos=platform.mac_ver()[0])
+                      macos=platform.mac_ver()[0], guest_memory_mib=80)
         log = args.output / "console.log"
         with tempfile.TemporaryDirectory(prefix="lkm-") as tmp, log.open("wb") as stream:
             try:

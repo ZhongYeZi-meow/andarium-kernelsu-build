@@ -48,7 +48,7 @@ int main(int argc, char **argv)
     const auto disk = "ubd0c=" + std::filesystem::absolute("empty.img").string();
     const auto initrd = "initrd=" + std::filesystem::absolute("initrd").string();
     const char *args[] = {"uml-lkm-test", disk.c_str(), initrd.c_str(),
-        "mem=512M", "ncpus=1", "console=ttyS0", "loglevel=8", "panic=1",
+        "mem=80M", "ncpus=1", "console=ttyS0", "loglevel=8", "panic=1",
         "rdinit=/init", "init=/missing-test-init"};
     const int rc = uml_emulator_run(guest, static_cast<int>(std::size(args)), args, nullptr);
     uml_emulator_run_end end{};
