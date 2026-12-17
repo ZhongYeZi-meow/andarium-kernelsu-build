@@ -392,10 +392,10 @@ index 0000000000000000000000000000000000000000..b8ba752308771e424d46d5fdc8807287
 +in-tree `=m` setting; only this external module qualifies the loader.
 diff --git a/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..66d813e4d7724939a6834e4d935ce384850b0f8f
+index 0000000000000000000000000000000000000000..34cfe73ea39a0781556a231172750fa042b17b3c
 --- /dev/null
 +++ b/kernel/mainline-6.18/modules/probe/kernarium_module_probe.c
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,43 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Exercise module code, data and a function-pointer relocation, without hooks. */
 +#include <linux/compiler.h>
@@ -417,18 +417,22 @@ index 0000000000000000000000000000000000000000..66d813e4d7724939a6834e4d935ce384
 +
 +static int (*volatile probe_function)(int) = probe_compute;
 +
++/* UML places module memory outside the direct branch range on Darwin.
++ * Exercise an exported function through an ABS64 data relocation. */
++static typeof(&_printk) volatile probe_log = _printk;
++
 +static int __init probe_init(void)
 +{
 +	result = probe_function(READ_ONCE(input));
 +	if (result != 42)
 +		return -EINVAL;
-+	pr_info("kernarium-module-probe: execution self-test passed\n");
++	probe_log(KERN_INFO "kernarium-module-probe: execution self-test passed\n");
 +	return 0;
 +}
 +
 +static void __exit probe_exit(void)
 +{
-+	pr_info("kernarium-module-probe: unloaded\n");
++	probe_log(KERN_INFO "kernarium-module-probe: unloaded\n");
 +}
 +
 +module_init(probe_init);
