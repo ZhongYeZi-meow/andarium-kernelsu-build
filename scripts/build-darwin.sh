@@ -30,18 +30,20 @@ cd "$WORK_ROOT/kernarium"
 
 if [ "$PHASE" = all ] || [ "$PHASE" = host-tools ]; then
     stage host-tools-sources
-    # This is the engine's network-enabled dependency entry point. No ad-hoc
-    # downloads or source substitutions are performed by the build steps.
     if [ "$PROFILE" = kernelsu-lkm-probe ]; then
-        # Savannah is intermittently unavailable. Keep the manifest's full
-        # Git object pin and scope the mirror to this one preparation call.
-        GIT_CONFIG_COUNT=1 \
-        GIT_CONFIG_KEY_0=url.https://github.com/GitMirroring/gawk.git.insteadOf \
-        GIT_CONFIG_VALUE_0=https://git.savannah.gnu.org/git/gawk.git \
-            bash dependencies/prepare.sh --product kernel-host-tools
-    else
-        bash dependencies/prepare.sh --product kernel-host-tools
+        # Seed the cache from a mirror while Savannah is intermittent.
+        # Keep the canonical origin and let prepare.sh check the manifest pin.
+        cache="$WORK_ROOT/kernarium/.build/dependency-cache/git/gawk"
+        if [ ! -e "$cache" ]; then
+            pin=fbf218a5c15705b108d38a78804f2fe52175e6c7
+            git init -q "$cache"
+            git -C "$cache" remote add origin https://git.savannah.gnu.org/git/gawk.git
+            git -C "$cache" fetch --depth=1 --no-tags https://github.com/GitMirroring/gawk.git "$pin"
+            test "$(git -C "$cache" rev-parse FETCH_HEAD)" = "$pin"
+            git -C "$cache" update-ref refs/heads/uml-pin "$pin"
+        fi
     fi
+    bash dependencies/prepare.sh --product kernel-host-tools
     bash dependencies/prepare.sh --archive-manifest dependencies/kernel-host-tools/archives.tsv
     stage host-tools-build
     UML_KERNEL_HOST_TOOLS_JOBS=3 bash dependencies/build-kernel-host-tools.sh
