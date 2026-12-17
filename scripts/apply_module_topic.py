@@ -54,7 +54,70 @@ def materialize_topic(source: Path) -> None:
                         encoding="utf-8", newline="\n")
 
 
-def apply(work: Path, source: Path, output: Path, kprobes: bool = False, kernelsu: bool = False) -> None:
+PROBE_HOST = "arch/um/os-Darwin/module-probe-rx.c"
+PROBE_INPUTS = ("arch/um/os-Darwin/Makefile", "kernel/module/main.c", "kernel/module/strict_rwx.c")
+
+
+def materialize_probe_rx(source: Path) -> None:
+    """Only the diagnostic build gets the Darwin self-test text transition."""
+    output = source / PROBE_HOST
+    if output.exists() or output.is_symlink():
+        raise ValueError("refusing to overwrite module host source")
+    texts = {}
+    for name in PROBE_INPUTS:
+        path = source / name
+        if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
+            raise ValueError("invalid module input: " + name)
+        texts[name] = path.read_text(encoding="utf-8")
+
+    def insert(name, anchor, before):
+        if texts[name].count(anchor) != 1:
+            raise ValueError("unreviewed module publication context: " + name)
+        texts[name] = texts[name].replace(anchor, before + anchor)
+
+    make, main, strict = PROBE_INPUTS
+    insert(make, "CFLAGS_main.o += -Wno-frame-larger-than\n",
+           "obj-$(CONFIG_MODULES) += module-probe-rx.o\nUSER_OBJS += module-probe-rx.o\n\n")
+    insert(main, "\tmod->mem[type].size = size;\n", """#ifdef CONFIG_UML_ARM64
+	/* Reserve whole Darwin pages before allocating either text section. */
+	if (type == MOD_TEXT || type == MOD_INIT_TEXT) {
+		unsigned long rounded = ALIGN((unsigned long)mod->mem[type].size, 16384UL);
+
+		if (!rounded || rounded > UINT_MAX)
+			return -EOVERFLOW;
+		size = rounded;
+	}
+#endif
+""")
+    insert(strict, "int module_enable_text_rox(const struct module *mod)\n", """#ifdef CONFIG_UML_ARM64
+extern int os_uml_probe_text_rx(void *base, unsigned long length);
+#endif
+
+""")
+    insert(strict, "\t\tif (mem->is_rox)\n", """#ifdef CONFIG_UML_ARM64
+		/* Restrict this experiment to the fixed initramfs probe. */
+		if (strcmp(mod->name, "kernarium_module_probe") ||
+		    mod->state != MODULE_STATE_UNFORMED || mem->is_rox)
+			return -EPERM;
+		if (!mem->base && !mem->size)
+			continue;
+		ret = os_uml_probe_text_rx(mem->base, mem->size);
+		if (ret) {
+			pr_err("UML probe: text RX failed type=%d err=%d\\n", type, ret);
+			return ret;
+		}
+		pr_info("UML probe: verified RX %s\\n",
+			type == MOD_INIT_TEXT ? "init" : "core");
+		continue;
+#endif
+""")
+    output.write_bytes((PAYLOAD / PROBE_HOST).read_bytes())
+    for name, text in texts.items():
+        (source / name).write_text(text, encoding="utf-8", newline="\n")
+
+
+def apply(work: Path, source: Path, output: Path, kprobes: bool = False, kernelsu: bool = False,
+          probe_rx: bool = False) -> None:
     if sys.platform != "darwin":
         raise ValueError("Linux topics are replayed only on the case-sensitive macOS runner")
     kernarium = work / "kernarium"
@@ -114,6 +177,15 @@ def apply(work: Path, source: Path, output: Path, kprobes: bool = False, kernels
             "for bounded read-only page replacement without native fixmaps.")
         head = git(source, "rev-parse", "HEAD", capture=True)
         ksu.update({"applied": True, "topic_commit": head, **details})
+    if probe_rx:
+        if not kernelsu or not kprobes:
+            raise ValueError("probe RX requires the dedicated LKM profile")
+        materialize_probe_rx(source)
+        git(source, "add", "--", PROBE_HOST, *PROBE_INPUTS)
+        git(source, "diff", "--cached", "--check")
+        git(source, "commit", "-m", "um: publish isolated self-test module text as verified RX")
+        head = git(source, "rev-parse", "HEAD", capture=True)
+        topic["probe_rx_commit"] = head
     git(source, "rebase", "--onto", head, old_common, ARM64)
     # These are the only writers of generated patches, series and final trees.
     run(kernarium, "bash", regenerate)
@@ -179,4 +251,5 @@ if __name__ == "__main__":
     parser.add_argument("--kprobes", action="store_true")
     parser.add_argument("--kernelsu", action="store_true")
     args = parser.parse_args()
-    apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes, args.kernelsu)
+    parser.add_argument("--probe-rx", action="store_true")
+    apply(args.work.resolve(), args.source.resolve(), args.output.resolve(), args.kprobes, args.kernelsu, args.probe_rx)

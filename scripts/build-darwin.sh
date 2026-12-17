@@ -61,6 +61,7 @@ if [ "$PHASE" = all ] || [ "$PHASE" = source ]; then
         arguments=()
         if [ "$KPROBES" = 1 ]; then arguments+=(--kprobes); fi
         if [ "$BUILTIN" = 1 ]; then arguments+=(--kernelsu); fi
+        if [ "$PROFILE" = kernelsu-lkm-probe ]; then arguments+=(--probe-rx); fi
         python3 "$SCRIPT_ROOT/apply_module_topic.py" --work "$WORK_ROOT" \
             --source "$KERNEL_VOLUME/linux" --output "$OUTPUT_ROOT" "${arguments[@]}"
     fi
