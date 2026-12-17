@@ -16,8 +16,8 @@ from check_module_backend import Elf, check_module_link
 from prepare_sources import load_pins
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN = 49950869721
-REPORT = "d56c850a2178a5012373f8b37fd292e9def7e035ca1e263f1e8f50649bc96728"
+RUN = 49963042781
+REPORT = "b3d919409cef392f368b4d29fbb880d9a85c5bab92ed44c8015ebbf095061e7c"
 KERNEL = "experimental-vmlinux"
 MODULE = "kernarium_module_probe.ko"
 
@@ -56,6 +56,22 @@ def check_receipt(data, builtin, link, magic, kinds):
         raise ValueError("expected a single ABS64 reference to _printk")
 
 
+def check_rx_source(receipt, symbols):
+    topic = receipt["module_relocation_topic"]
+    revision = topic.get("probe_rx_commit", "")
+    if (not re.fullmatch("[0-9a-f]{40}", revision)
+            or topic.get("fresh_replay_verification") != "passed"):
+        raise ValueError("unverified module text publication topic")
+    for name in ("scripts/apply_module_topic.py",
+                 "topics/arm64-module-relocations/arch/um/os-Darwin/module-probe-rx.c"):
+        if topic["inputs"].get(name) != digest(ROOT / name):
+            raise ValueError("module text input mismatch: " + name)
+    if not any(s["name"] == "os_uml_probe_text_rx" and s["type"] == 2
+               and s["size"] and s["section_index"] for s in symbols):
+        raise ValueError("missing linked module text publisher")
+    return revision
+
+
 def verify(build):
     report = build / "build-report.json"
     if digest(report) != REPORT:
@@ -77,12 +93,14 @@ def verify(build):
     module = Elf((build / MODULE).read_bytes(), 1)
     magic = check_probe_identity(module, release)
     kernel = Elf((build / KERNEL).read_bytes())
-    link = check_module_link(module, (build / "Module.symvers").read_text(),
-                             [s for s in kernel.symbols() if s["table"] == ".symtab"])
+    symbols = [s for s in kernel.symbols() if s["table"] == ".symtab"]
+    revision = check_rx_source(json.loads((build / "source-receipt.json").read_bytes()), symbols)
+    link = check_module_link(module, (build / "Module.symvers").read_text(), symbols)
     builtin = json.loads((build / "kernelsu-builtin-audit.json").read_bytes())
     kinds = printk_relocations(module)
     check_receipt(data, builtin, link, magic, kinds)
-    return {"printk_relocations": kinds, "source_run": RUN, "source_report_sha256": REPORT, "release": release,
+    return {"probe_rx_commit": revision,
+            "printk_relocations": kinds, "source_run": RUN, "source_report_sha256": REPORT, "release": release,
             "original_execution": data["module_execution"], "vermagic": magic,
             "local_link_audit": link, "inputs": {n: inventory[n] for n in
             (KERNEL, MODULE, "resolved.config", "Module.symvers", "kernel.release")}}
@@ -91,11 +109,12 @@ def verify(build):
 def evaluate(log, release, returncode):
     events = []
     for line in log.splitlines():
-        match = re.search(r"(?:^|\s)(LKMTEST |LKMHOST |kernarium-module-probe: ).*$", line)
+        match = re.search(r"(?:^|\s)(LKMTEST |LKMHOST |UML probe: |kernarium-module-probe: ).*$", line)
         if match:
             events.append(match.group().strip())
     expected = [
         "LKMTEST release=" + release, "LKMTEST loading",
+        "UML probe: verified RX core", "UML probe: verified RX init",
         "kernarium-module-probe: execution self-test passed",
         "LKMTEST loaded", "LKMTEST result=42",
         "kernarium-module-probe: unloaded", "LKMTEST absent",
@@ -105,8 +124,18 @@ def evaluate(log, release, returncode):
     failure = re.search(r"LKMTEST FAIL ([\w-]+)", log)
     errno = re.search(r"LKMTEST errno=(\d+)", log)
     rela = re.search(r"arm64 UML modules: kernarium_module_probe: .*RELA type (\d+) at (\d+)", log)
-    passed = returncode == 0 and events == expected and not fault and not rela
+    darwin = re.search(r"Darwin POSIX fault signal=(\d+) pc=(0x[\da-fA-F]+) "
+                       r"far=(0x[\da-fA-F]+) esr=(0x[\da-fA-F]+)", log)
+    detail = None
+    if darwin:
+        signal, pc, far, esr = (int(value, 0) for value in darwin.groups())
+        detail = {"signal": signal, "pc_equals_far": pc == far, "esr": hex(esr),
+                  "instruction_permission_fault": esr >> 26 in (0x20, 0x21)
+                  and (esr & 0x3c) == 0x0c}
+    passed = (returncode == 0 and events == expected and not fault and not rela
+              and "Darwin POSIX fault" not in log)
     return {"module_execution": "passed" if passed else "failed",
+            "darwin_fault": detail,
             "failure_stage": failure[1] if failure else None,
             "guest_errno": int(errno[1]) if errno else None,
             "rejected_relocation": {"type": int(rela[1]), "index": int(rela[2])} if rela else None,
